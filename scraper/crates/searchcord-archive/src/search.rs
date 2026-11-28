@@ -204,23 +204,39 @@ fn count_within_standard_scope(
 ) -> rusqlite::Result<i64> {
     let conditions = where_sql(conditions);
     let matched = SqlValue::Text(matched);
+    // With more candidates, intersect their rowids with the filter index before
+    // fetching content for literal matching.
+    let (indexed_candidates, indexed_parameters) = if probe_limit > STANDARD_PROBE_LIMIT {
+        (
+            format!(
+                "WHEN candidate_count >= {STANDARD_PROBE_LIMIT} THEN (
+                   SELECT COUNT(*) FROM messages INDEXED BY {index}
+                   WHERE rowid IN (SELECT rowid FROM candidates) AND {conditions}
+                 )"
+            ),
+            parameters,
+        )
+    } else {
+        (String::new(), &[][..])
+    };
     // A full probe is inconclusive. Count in the indexed scope and keep exact LIKE
-    // matching on both paths, since separate trigrams can match out of order.
+    // matching on every path, since separate trigrams can match out of order.
     db.query_row(
         &format!(
             "WITH candidates AS MATERIALIZED (
                SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT {probe_limit}
              )
-             SELECT CASE WHEN (SELECT COUNT(*) FROM candidates) < {probe_limit} THEN (
+             SELECT CASE WHEN candidate_count >= {probe_limit} THEN (
+               SELECT COUNT(*) FROM messages INDEXED BY {index} WHERE {conditions}
+             ) {indexed_candidates} ELSE (
                SELECT COUNT(*) FROM candidates c CROSS JOIN messages ON messages.rowid=c.rowid
                WHERE {conditions}
-             ) ELSE (
-               SELECT COUNT(*) FROM messages INDEXED BY {index} WHERE {conditions}
-             ) END"
+             ) END FROM (SELECT COUNT(*) AS candidate_count FROM candidates)"
         ),
         params_from_iter(
             std::iter::once(&matched)
                 .chain(parameters)
+                .chain(indexed_parameters)
                 .chain(parameters),
         ),
         |r| r.get(0),
@@ -436,7 +452,7 @@ pub(crate) fn count(
                 // The estimate describes one filter. With ID bounds or additional filters,
                 // the actual scope may be much smaller, so keep the shorter probe.
                 let probe_limit = if conditions.len() == 1 {
-                    (scope_count / 3).clamp(STANDARD_PROBE_LIMIT, 512)
+                    (scope_count / 3).clamp(STANDARD_PROBE_LIMIT, 1024)
                 } else {
                     STANDARD_PROBE_LIMIT
                 };

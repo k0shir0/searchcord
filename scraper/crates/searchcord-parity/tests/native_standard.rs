@@ -121,34 +121,45 @@ fn native_standard_counts_match_literal_search_with_or_without_filter_stats() {
 
 #[test]
 fn native_standard_count_checks_exact_matches_beyond_the_trigram_probe() {
-    let h = performance::fixture(512);
+    let h = performance::fixture(640);
     let archive = Archive::new(h.archive(), false);
     let options = SearchOptions {
         q: "abcdef".into(),
-        author_id: Some("100".into()),
-        guild_id: Some("1".into()),
+        author_id: Some("101".into()),
         ..Default::default()
     };
     let writer = h.database();
+    // Use a larger scope estimate so the small fixture exercises all three plans.
     writer
         .execute(
-            "UPDATE messages SET content='abc bcd cde def' WHERE author_id=100",
+            "UPDATE stats_counts SET count=1536 WHERE kind='author' AND key='101'",
+            [],
+        )
+        .unwrap();
+    writer
+        .execute(
+            "UPDATE messages SET content='abc bcd cde def' WHERE author_id=101",
             [],
         )
         .unwrap();
     assert_eq!(archive.search_count(&options).unwrap(), 0);
 
-    let last_match = performance::BASE + 384 * performance::STEP;
-    writer
-        .execute("UPDATE messages SET content='abc bcd cde def'", [])
-        .unwrap();
+    let last_match = performance::BASE + 385 * performance::STEP;
     writer
         .execute(
             "UPDATE messages SET content='abcdef' WHERE id=?",
             [last_match],
         )
         .unwrap();
-    assert_eq!(archive.search_count(&options).unwrap(), 1);
+    for last_row in [256, 512] {
+        writer
+            .execute(
+                "UPDATE messages SET content='abc bcd cde def' WHERE rowid<=? AND id!=?",
+                [last_row, last_match],
+            )
+            .unwrap();
+        assert_eq!(archive.search_count(&options).unwrap(), 1);
+    }
     assert_eq!(
         archive
             .search_count(&SearchOptions {
