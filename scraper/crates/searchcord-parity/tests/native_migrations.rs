@@ -66,9 +66,18 @@ fn native_startup_upgrades_legacy_fts_update_trigger_transactionally() {
 
     db.execute("INSERT INTO messages(id,content) VALUES (?,'first')", [ID])
         .unwrap();
+    initialize_with_vault(&h.archive(), &vault).unwrap();
+    let updated = scalar(&db, trigger);
+    assert!(updated.contains("OR old.rowid IS NOT new.rowid"));
+
+    // Archives opened with the earlier version of the write guard also upgrade.
+    db.execute_batch("DROP TRIGGER messages_fts_update;")
+        .unwrap();
+    db.execute_batch(&updated.replace(" OR old.rowid IS NOT new.rowid", ""))
+        .unwrap();
     for _ in 0..2 {
         initialize_with_vault(&h.archive(), &vault).unwrap();
-        assert!(scalar(&db, trigger).contains("WHEN old.content IS NOT new.content"));
+        assert_eq!(scalar(&db, trigger), updated);
     }
     let before = db.total_changes();
     db.execute(
@@ -89,6 +98,24 @@ fn native_startup_upgrades_legacy_fts_update_trigger_transactionally() {
     };
     assert_eq!(matches("fir"), 0);
     assert_eq!(matches("sec"), 1);
+
+    db.execute(
+        "UPDATE messages SET rowid=42, content=content WHERE id=?",
+        [ID],
+    )
+    .unwrap();
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT CAST(rowid AS TEXT) FROM messages_fts WHERE messages_fts MATCH 'sec'"
+        ),
+        "42"
+    );
+    db.execute(
+        "INSERT INTO messages_fts(messages_fts,rank) VALUES ('integrity-check',1)",
+        [],
+    )
+    .unwrap();
 }
 
 #[test]

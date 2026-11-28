@@ -179,13 +179,14 @@ pub fn initialize_with_hook(
         )
         .optional()?;
     if fts_update.is_some_and(|sql| {
-        let mut words = sql.split_ascii_whitespace();
-        "CREATE TRIGGER messages_fts_update AFTER UPDATE OF content ON messages BEGIN"
-            .split_ascii_whitespace()
-            .all(|word| {
-                words
-                    .next()
-                    .is_some_and(|actual| actual.eq_ignore_ascii_case(word))
+        sql.split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+            .strip_prefix("create trigger messages_fts_update after update of content on messages ")
+            .is_some_and(|body| {
+                body.starts_with("begin ")
+                    || body.starts_with("when old.content is not new.content begin ")
             })
     }) {
         tx.execute_batch("DROP TRIGGER messages_fts_update;")?;

@@ -121,7 +121,7 @@ CREATE TRIGGER messages_fts_insert
 
 CREATE TRIGGER messages_fts_update
                 AFTER UPDATE OF content ON messages
-                WHEN old.content IS NOT new.content BEGIN
+                WHEN old.content IS NOT new.content OR old.rowid IS NOT new.rowid BEGIN
                 INSERT INTO messages_fts(messages_fts,rowid,content)
                 VALUES ('delete',old.rowid,old.content);
                 INSERT INTO messages_fts(rowid,content) VALUES (new.rowid,new.content);

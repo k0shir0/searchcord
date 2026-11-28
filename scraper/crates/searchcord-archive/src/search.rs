@@ -143,6 +143,7 @@ fn filters(query: &Query) -> impl Iterator<Item = (&'static str, &'static str, &
 }
 
 const SELECTIVE_FILTER_LIMIT: i64 = 4096;
+const STANDARD_PROBE_LIMIT: i64 = 128;
 
 fn filter_count(db: &Connection, kind: &str, value: &str) -> rusqlite::Result<Option<i64>> {
     db.query_row(
@@ -153,7 +154,7 @@ fn filter_count(db: &Connection, kind: &str, value: &str) -> rusqlite::Result<Op
     .optional()
 }
 
-fn standard_scope_index(db: &Connection, query: &Query) -> rusqlite::Result<Option<String>> {
+fn standard_scope_index(db: &Connection, query: &Query) -> rusqlite::Result<Option<(String, i64)>> {
     let mut filters = filters(query).peekable();
     if filters.peek().is_none()
         || !db.query_row(
@@ -190,17 +191,17 @@ fn standard_scope_index(db: &Connection, query: &Query) -> rusqlite::Result<Opti
             }
         }
     }
-    Ok(index)
+    Ok(index.map(|name| (name, smallest)))
 }
 
 fn count_within_standard_scope(
     db: &Connection,
     index: &str,
+    probe_limit: i64,
     matched: String,
     conditions: &[String],
     parameters: &[SqlValue],
 ) -> rusqlite::Result<i64> {
-    const PROBE_LIMIT: usize = 128;
     let conditions = where_sql(conditions);
     let matched = SqlValue::Text(matched);
     // A full probe is inconclusive. Count in the indexed scope and keep exact LIKE
@@ -208,9 +209,9 @@ fn count_within_standard_scope(
     db.query_row(
         &format!(
             "WITH candidates AS MATERIALIZED (
-               SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT {PROBE_LIMIT}
+               SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT {probe_limit}
              )
-             SELECT CASE WHEN (SELECT COUNT(*) FROM candidates) < {PROBE_LIMIT} THEN (
+             SELECT CASE WHEN (SELECT COUNT(*) FROM candidates) < {probe_limit} THEN (
                SELECT COUNT(*) FROM candidates c CROSS JOIN messages ON messages.rowid=c.rowid
                WHERE {conditions}
              ) ELSE (
@@ -431,8 +432,15 @@ pub(crate) fn count(
         add_standard_filters(query, &mut conditions, &mut parameters);
         let mut scoped_match = None;
         if let Some(matched) = trigram_query(q) {
-            if let Some(index) = standard_scope_index(db, query)? {
-                scoped_match = Some((index, matched));
+            if let Some((index, scope_count)) = standard_scope_index(db, query)? {
+                // The estimate describes one filter. With ID bounds or additional filters,
+                // the actual scope may be much smaller, so keep the shorter probe.
+                let probe_limit = if conditions.len() == 1 {
+                    (scope_count / 3).clamp(STANDARD_PROBE_LIMIT, 512)
+                } else {
+                    STANDARD_PROBE_LIMIT
+                };
+                scoped_match = Some((index, probe_limit, matched));
             } else {
                 conditions.push(
                     "rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)".into(),
@@ -444,8 +452,15 @@ pub(crate) fn count(
             conditions.push("content LIKE ? ESCAPE '!'".into());
             parameters.push(SqlValue::Text(format!("%{}%", like_literal(q))));
         }
-        if let Some((index, matched)) = scoped_match {
-            return count_within_standard_scope(db, &index, matched, &conditions, &parameters);
+        if let Some((index, probe_limit, matched)) = scoped_match {
+            return count_within_standard_scope(
+                db,
+                &index,
+                probe_limit,
+                matched,
+                &conditions,
+                &parameters,
+            );
         }
         ("messages", conditions, parameters)
     };
