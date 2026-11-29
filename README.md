@@ -20,7 +20,7 @@
 2. On Windows, extract the ZIP to a folder and open **Start Searchcord**. Your browser opens when the archive is ready.
 3. To update, close both Searchcord apps and open **Update Searchcord** in the same folder. Your archive, media and saved accounts stay in place.
 
-If you already use Searchcord on Windows, close it and extract the first release
+If you already use Searchcord on Windows, close it and extract the latest release
 into your existing Searchcord folder. Open **Start Searchcord** from there.
 
 See the [operating guide](scraper/deploy/native/README.txt) for Linux, macOS, and
@@ -33,10 +33,14 @@ Collection requires a Discord token. Read the [use warning in the license](LICEN
 before collecting data.
 
 1. Open **Settings**, name your Discord token and select **save & use token**.
-2. In **Collection**, select **connect Discord**, queue channels or direct messages and select **start scraping**. Leave the message limit blank to collect full history. If you clear the queue, use **Undo** to restore it before making another queue change.
-3. In **Browse**, search messages or use **Filters** to narrow by server, channel, author or date. Click an author to see their saved profile.
+2. In **Scrape**, select **connect Discord**, queue channels or direct messages and select **start scraping**. Leave the message limit blank to collect full history. If you clear the queue, use **Undo** to restore it before making another queue change.
+3. In **Browse**, focus the search field to reveal filters for server, channel, author and date. Click an author in the results to see their saved profile.
 
-Results show the total matches and page count above the messages when the archive can count them. The next page starts loading as you approach the bottom. If Searchcord needs to check the archive in chunks, use **Search older** to continue.
+Results appear while Searchcord counts matches in the background. In Browse and
+Search only, use the page numbers below the results or select **…**, type a page
+number in its place, and press Enter. The next page starts loading as you
+approach the bottom. If Searchcord needs to check the archive in chunks, use
+**Search older** to continue.
 
 Profiles start loading archived server activity as soon as you open them. The collector rebuilds its author index once on the first start after this update, which may take longer on large archives.
 4. In **Stats**, explore activity and open the matching messages.
@@ -54,7 +58,7 @@ Selecting a server shows message channels the active account can view and read.
 Channel checks run without the collector's built-in pacing delay and honor
 Discord's rate limits.
 
-Use **/** to focus message search or **Ctrl+K** (**⌘K** on macOS) to open the command menu.
+Use **/** to focus message search.
 
 ## Search only
 
@@ -74,13 +78,16 @@ the active token, Searchcord selects the first remaining token.
 
 ## Release timeline
 
+Searchcord versions have three parts. The first is for major changes, additions,
+or features. The second is for smaller features, large bug fixes, or design
+changes. The third is for small fixes, product and UI changes, or optimizations.
+
 Major milestones by the date they reached `main` (America/Chicago).
 
 | Date | Update |
 | --- | --- |
-| 2026-11-21 | Restored the Bauhaus design and improved search pagination and profile loading. [v0.3.1](https://github.com/k0shir0/searchcord/releases/tag/v0.3.1) |
-| 2026-11-21 | Performance and UI/UX changes, including faster archive search, simpler navigation and collection controls. [v0.3.0](https://github.com/k0shir0/searchcord/releases/tag/v0.3.0) |
-| 2026-11-07 | Added prebuilt downloads for Windows, Linux and macOS, with in-place updates on Windows x64. [v0.2.0](https://github.com/k0shir0/searchcord/releases/tag/v0.2.0) |
+| 2026-11-28 | Restored the original Browse interactions, added numbered search pages, and sped up archive search. [v1.1.2](https://github.com/k0shir0/searchcord/releases/tag/v1.1.2) |
+| 2026-11-07 | First stable Rust release. Added prebuilt Windows, Linux and macOS downloads and Windows x64 updates. [v1.0.0](https://github.com/k0shir0/searchcord/releases/tag/v1.0.0) |
 | 2026-11-05 | The collector, search viewer and archive tools moved to Rust. Existing archives and the browser interface carry forward. Live monitoring now recovers paused after a restart. [#27](https://github.com/k0shir0/searchcord/pull/27) |
 | 2026-11-05 | Added compact image storage, geometric avatars and tools to shrink an existing media cache. [#8](https://github.com/k0shir0/searchcord/pull/8) |
 | 2026-10-11 | Collection queues stay tied to the selected account when switching tokens. [#4](https://github.com/k0shir0/searchcord/pull/4) |

@@ -171,6 +171,26 @@ pub fn initialize_with_hook(
     } else {
         None
     };
+    let fts_update: Option<String> = tx
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='messages_fts_update'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if fts_update.is_some_and(|sql| {
+        sql.split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+            .strip_prefix("create trigger messages_fts_update after update of content on messages ")
+            .is_some_and(|body| {
+                body.starts_with("begin ")
+                    || body.starts_with("when old.content is not new.content begin ")
+            })
+    }) {
+        tx.execute_batch("DROP TRIGGER messages_fts_update;")?;
+    }
     tx.execute_batch("DROP VIEW IF EXISTS message_records;")?;
     object_sql(&tx, false)?;
     if !columns(&tx, "authors")?.contains("last_message_id") {

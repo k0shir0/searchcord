@@ -384,7 +384,7 @@ impl Archive {
     pub fn search(&self, options: &SearchOptions) -> Result<Value, ArchiveError> {
         let started = Instant::now();
         let result = match self.search_once(options) {
-            Err(error) if error.status == 408 && !options.scan => {
+            Err(error) if error.status == 408 && !options.scan && options.offset.is_none() => {
                 let mut scan = options.clone();
                 scan.scan = true;
                 self.search_once(&scan)

@@ -230,18 +230,25 @@ fn unchanged_viewer_search_pagination_profiles_filters_and_privacy_work_in_brows
     );
     browser.js("document.querySelector('#searchInput').value='common'; document.querySelector('#searchForm').requestSubmit(); return true;");
     browser.wait("return document.querySelectorAll('#messages .result-row').length===50 && document.querySelector('#resultBody').getAttribute('aria-busy')==='false'");
-    assert_eq!(
-        browser.js("return document.querySelector('#pageNumber').textContent"),
-        "Page 1"
-    );
+    // The Python viewer oracle has cursor search but no background count route.
+    let total = if std::env::var("SEARCHCORD_PARITY_BACKEND").as_deref() == Ok("rust") {
+        " of 2"
+    } else {
+        ""
+    };
+    browser.wait(&format!(
+        "return document.querySelector('#pageNumber').textContent==='Page 1{total}'"
+    ));
     browser.click("#nextPage");
-    browser.wait("return document.querySelector('#pageNumber').textContent==='Page 2' && document.querySelector('#resultBody').getAttribute('aria-busy')==='false'");
+    browser.wait(&format!("return document.querySelector('#pageNumber').textContent==='Page 2{total}' && document.querySelector('#resultBody').getAttribute('aria-busy')==='false'"));
     assert_eq!(
         browser.js("return document.querySelectorAll('#messages .result-row').length"),
         30
     );
     browser.click("#previousPage");
-    browser.wait("return document.querySelector('#pageNumber').textContent==='Page 1'");
+    browser.wait(&format!(
+        "return document.querySelector('#pageNumber').textContent==='Page 1{total}'"
+    ));
     browser.click("#filterToggle");
     browser.wait("return !document.querySelector('#filterTray').hidden");
     browser.js("const input=document.querySelector('#author'); input.value='30'; input.dispatchEvent(new Event('change',{bubbles:true})); return true;");

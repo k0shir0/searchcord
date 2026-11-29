@@ -14,6 +14,7 @@ pub struct Query {
     pub lower: Option<i64>,
     pub upper: Option<i64>,
     pub before: Option<i64>,
+    pub offset: Option<i64>,
     pub limit: usize,
     pub scan: bool,
     pub window: usize,
@@ -28,6 +29,7 @@ impl Default for Query {
             lower: None,
             upper: None,
             before: None,
+            offset: None,
             limit: 40,
             scan: false,
             window: 16384,
@@ -142,6 +144,107 @@ fn filters(query: &Query) -> impl Iterator<Item = (&'static str, &'static str, &
     })
 }
 
+const SELECTIVE_FILTER_LIMIT: i64 = 4096;
+const STANDARD_PROBE_LIMIT: i64 = 128;
+
+fn filter_count(db: &Connection, kind: &str, value: &str) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "SELECT count FROM stats_counts WHERE kind=? AND key=?",
+        params![kind, value],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+fn standard_scope_index(db: &Connection, query: &Query) -> rusqlite::Result<Option<(String, i64)>> {
+    let mut filters = filters(query).peekable();
+    if filters.peek().is_none()
+        || !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='stats_counts')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok(None);
+    }
+    // With several filters SQLite can choose a broader index than the counts indicate.
+    let mut smallest = SELECTIVE_FILTER_LIMIT + 1;
+    let mut index = None;
+    for (column, kind, value) in filters {
+        if let Some(count) = filter_count(db, kind, value)?
+            && count < smallest
+        {
+            let names = match column {
+                "guild_id" => ("idx_gd_id", "idx_gd_id"),
+                "channel_id" => ("idx_ch_id", "idx_ch_id"),
+                _ => ("idx_au_id_guild", "idx_au_id"),
+            };
+            if let Some(name) = db
+                .query_row(
+                    "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='messages'
+                        AND name IN (?,?) ORDER BY name DESC LIMIT 1",
+                    params![names.0, names.1],
+                    |r| r.get(0),
+                )
+                .optional()?
+            {
+                smallest = count;
+                index = Some(name);
+            }
+        }
+    }
+    Ok(index.map(|name| (name, smallest)))
+}
+
+fn count_within_standard_scope(
+    db: &Connection,
+    index: &str,
+    probe_limit: i64,
+    matched: String,
+    conditions: &[String],
+    parameters: &[SqlValue],
+) -> rusqlite::Result<i64> {
+    let conditions = where_sql(conditions);
+    let matched = SqlValue::Text(matched);
+    // With more candidates, intersect their rowids with the filter index before
+    // fetching content for literal matching.
+    let (indexed_candidates, indexed_parameters) = if probe_limit > STANDARD_PROBE_LIMIT {
+        (
+            format!(
+                "WHEN candidate_count >= {STANDARD_PROBE_LIMIT} THEN (
+                   SELECT COUNT(*) FROM messages INDEXED BY {index}
+                   WHERE rowid IN (SELECT rowid FROM candidates) AND {conditions}
+                 )"
+            ),
+            parameters,
+        )
+    } else {
+        (String::new(), &[][..])
+    };
+    // A full probe is inconclusive. Count in the indexed scope and keep exact LIKE
+    // matching on every path, since separate trigrams can match out of order.
+    db.query_row(
+        &format!(
+            "WITH candidates AS MATERIALIZED (
+               SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT {probe_limit}
+             )
+             SELECT CASE WHEN candidate_count >= {probe_limit} THEN (
+               SELECT COUNT(*) FROM messages INDEXED BY {index} WHERE {conditions}
+             ) {indexed_candidates} ELSE (
+               SELECT COUNT(*) FROM candidates c CROSS JOIN messages ON messages.rowid=c.rowid
+               WHERE {conditions}
+             ) END FROM (SELECT COUNT(*) AS candidate_count FROM candidates)"
+        ),
+        params_from_iter(
+            std::iter::once(&matched)
+                .chain(parameters)
+                .chain(indexed_parameters)
+                .chain(parameters),
+        ),
+        |r| r.get(0),
+    )
+}
+
 #[derive(Default)]
 struct PackedScope {
     conditions: Vec<String>,
@@ -189,14 +292,8 @@ fn packed_scope(
                 .parameters
                 .extend(references.into_iter().map(SqlValue::Integer));
         }
-        let count: Option<i64> = db
-            .query_row(
-                "SELECT count FROM stats_counts WHERE kind=? AND key=?",
-                params![kind, value],
-                |r| r.get(0),
-            )
-            .optional()?;
-        scope.selective |= count.is_some_and(|n| n <= 4096);
+        scope.selective |=
+            filter_count(db, kind, value)?.is_some_and(|n| n <= SELECTIVE_FILTER_LIMIT);
     }
     for (value, low) in [(lower, true), (query.upper, false), (query.before, false)] {
         if let Some(value) = value {
@@ -286,6 +383,7 @@ fn packed_ids(
             where_sql(&scope.conditions),
         ))?;
         let mut result = Vec::with_capacity(take);
+        let mut skip = query.offset.unwrap_or(0);
         let literal = SqlValue::Text(format!("%{}%", like_literal(q)));
         while let Some(row) = blocks.next()? {
             let block: i64 = row.get(0)?;
@@ -293,7 +391,7 @@ fn packed_ids(
                 SqlValue::Integer((block - 1) * block_rows + 1),
                 SqlValue::Integer(block * block_rows),
             ];
-            let limit = SqlValue::Integer((take - result.len()) as i64);
+            let limit = SqlValue::Integer(((take - result.len()) as i64).saturating_add(skip));
             let params = scope
                 .parameters
                 .iter()
@@ -301,7 +399,11 @@ fn packed_ids(
                 .chain([&literal, &limit]);
             let mut rows = matches.query(params_from_iter(params))?;
             while let Some(row) = rows.next()? {
-                result.push(row.get(0)?);
+                if skip == 0 {
+                    result.push(row.get(0)?);
+                } else {
+                    skip -= 1;
+                }
             }
             if result.len() == take {
                 break;
@@ -315,11 +417,14 @@ fn packed_ids(
     } else {
         ""
     };
-    scope.parameters.push(SqlValue::Integer(take as i64));
+    scope.parameters.extend([
+        SqlValue::Integer(take as i64),
+        SqlValue::Integer(query.offset.unwrap_or(0)),
+    ]);
     ids(
         db,
         &format!(
-            "SELECT m.rowid FROM {relation}{hint} WHERE {} ORDER BY {order} DESC LIMIT ?",
+            "SELECT m.rowid FROM {relation}{hint} WHERE {} ORDER BY {order} DESC LIMIT ? OFFSET ?",
             where_sql(&scope.conditions)
         ),
         &scope.parameters,
@@ -351,15 +456,37 @@ pub(crate) fn count(
     } else {
         let (mut conditions, mut parameters) = standard_bounds(query);
         add_standard_filters(query, &mut conditions, &mut parameters);
+        let mut scoped_match = None;
         if let Some(matched) = trigram_query(q) {
-            conditions.push(
-                "rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)".into(),
-            );
-            parameters.push(SqlValue::Text(matched));
+            if let Some((index, scope_count)) = standard_scope_index(db, query)? {
+                // The estimate describes one filter. With ID bounds or additional filters,
+                // the actual scope may be much smaller, so keep the shorter probe.
+                let probe_limit = if conditions.len() == 1 {
+                    (scope_count / 3).clamp(STANDARD_PROBE_LIMIT, 1024)
+                } else {
+                    STANDARD_PROBE_LIMIT
+                };
+                scoped_match = Some((index, probe_limit, matched));
+            } else {
+                conditions.push(
+                    "rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)".into(),
+                );
+                parameters.push(SqlValue::Text(matched));
+            }
         }
         if !q.is_empty() {
             conditions.push("content LIKE ? ESCAPE '!'".into());
             parameters.push(SqlValue::Text(format!("%{}%", like_literal(q))));
+        }
+        if let Some((index, probe_limit, matched)) = scoped_match {
+            return count_within_standard_scope(
+                db,
+                &index,
+                probe_limit,
+                matched,
+                &conditions,
+                &parameters,
+            );
         }
         ("messages", conditions, parameters)
     };
@@ -496,7 +623,34 @@ pub fn standard_search(db: &Connection, query: &Query) -> rusqlite::Result<Page>
     let literal = format!("%{}%", like_literal(q));
     let take = query.limit + 1;
     let mut scan_cursor = None;
-    let candidates = if query.scan {
+    let candidates = if let Some(offset) = query.offset {
+        let source = if let Some(matched) = trigram_query(q) {
+            if let Some((index, _)) = standard_scope_index(db, query)? {
+                format!("messages INDEXED BY {index}")
+            } else {
+                conditions.push(
+                    "rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)".into(),
+                );
+                parameters.push(SqlValue::Text(matched));
+                "messages".into()
+            }
+        } else {
+            "messages".into()
+        };
+        if !q.is_empty() {
+            conditions.push("content LIKE ? ESCAPE '!'".into());
+            parameters.push(SqlValue::Text(literal));
+        }
+        parameters.extend([SqlValue::Integer(take as i64), SqlValue::Integer(offset)]);
+        ids(
+            db,
+            &format!(
+                "SELECT id FROM {source} WHERE {} ORDER BY id DESC LIMIT ? OFFSET ?",
+                where_sql(&conditions)
+            ),
+            &parameters,
+        )?
+    } else if query.scan {
         let mut params = bound_params;
         params.push(SqlValue::Integer(query.window as i64 - 1));
         let tail = ids(

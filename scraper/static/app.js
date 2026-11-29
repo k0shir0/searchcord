@@ -89,9 +89,13 @@ async function boot() {
   if (params.has('search') || [...Object.keys(searchFields)].some(key => params.has(key))) {
     submittedSearch = new URLSearchParams(params);
     const cursor = params.get('cursor') === 'true';
-    const page = cursor && !params.has('before') ? 1 : Math.max(1, Number(params.get('page')) || 1);
+    const requestedPage = Number(params.get('page'));
+    const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
     searchCursors = [null];
     if (cursor && params.has('before')) searchCursors[page - 1] = params.get('before');
+    if (cursor && page > 1 && !params.has('before') && !params.has('offset')) {
+      submittedSearch.set('offset', (page - 1) * SEARCH_PAGE_SIZE);
+    }
     await doSearch(page, false, true);
   }
   await switchView(view, true, false);
@@ -141,8 +145,6 @@ function initCommands() {
     await navigateView('browse');
     $('searchInput').focus();
   };
-  $('openCommands').addEventListener('click', open);
-  if (/Mac|iPhone|iPad/.test(navigator.platform)) $('commandHint').textContent = '⌘ K';
   input.addEventListener('input', filter);
   menu.addEventListener('keydown', event => {
     const choices = [input, ...buttons.filter(button => !button.parentElement.hidden)];
@@ -1376,25 +1378,62 @@ let searchRequest = 0;
 let submittedSearch = new URLSearchParams();
 let searchCursors = [null];
 const searchPages = new SearchPages($('pagination'), $('resultsStatus'),
-  (params, options) => api(`/api/search?${params}`, options));
+  (params, options) => api(`/api/search?${params}`, options),
+  (page, exact) => doSearch(page, true, true, exact));
 
 function setFilterTrayExpanded(expanded) {
-  $('filterToggle').setAttribute('aria-expanded', String(expanded));
-  $('filterTray').hidden = !expanded;
   $('queryBlock').classList.toggle('is-expanded', expanded);
+  $('searchInput').setAttribute('aria-expanded', String(expanded));
+  $('filterTray').inert = !expanded;
 }
 
 function initSearch() {
-  $('queryForm').addEventListener('submit', e => { e.preventDefault(); doSearch(1, true); });
-  $('filterForm').addEventListener('submit', e => { e.preventDefault(); doSearch(1, true); });
-  $('filterToggle').addEventListener('click', () => setFilterTrayExpanded($('filterTray').hidden));
-  $('queryBlock').addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !$('filterTray').hidden) {
+  const input = $('searchInput');
+  const banner = $('queryBlock');
+  const queryForm = $('queryForm');
+  const filterForm = $('filterForm');
+  const filterTray = $('filterTray');
+  const filterControls = [...filterForm.querySelectorAll('label, button')];
+  const prompts = [input.placeholder, 'try “bug reports”', 'try “meeting notes”', 'try “weekend plans”'];
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let promptIndex = 0;
+  setInterval(() => {
+    if (reducedMotion.matches || document.hidden || activeView !== 'browse' || input.value || document.activeElement === input) return;
+    promptIndex = (promptIndex + 1) % prompts.length;
+    input.placeholder = prompts[promptIndex];
+  }, 4000);
+
+  queryForm.addEventListener('submit', e => { e.preventDefault(); doSearch(1, true); });
+  filterForm.addEventListener('submit', e => { e.preventDefault(); doSearch(1, true); });
+  input.addEventListener('focus', () => setFilterTrayExpanded(true));
+  input.addEventListener('click', () => setFilterTrayExpanded(true));
+  banner.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !filterTray.inert) {
+      input.focus();
       setFilterTrayExpanded(false);
-      $('filterToggle').focus();
     }
   });
-  $('filterForm').addEventListener('reset', () => {
+  document.addEventListener('pointerdown', e => {
+    if (!banner.contains(e.target)) setFilterTrayExpanded(false);
+  });
+  banner.addEventListener('click', e => {
+    if (filterTray.inert || queryForm.contains(e.target) || filterControls.some(control => control.contains(e.target))) return;
+    const style = getComputedStyle(banner);
+    const queryClearance = parseFloat(style.getPropertyValue('--query-clearance'));
+    const filterClearance = parseFloat(style.getPropertyValue('--filter-clearance'));
+    const near = (control, clearance) => {
+      const {left, right, top, bottom} = control.getBoundingClientRect();
+      return e.clientX >= left - clearance && e.clientX <= right + clearance &&
+        e.clientY >= top - clearance && e.clientY <= bottom + clearance;
+    };
+    if (!near(queryForm, queryClearance) && !filterControls.some(control => near(control, filterClearance))) {
+      setFilterTrayExpanded(false);
+    }
+  });
+  banner.addEventListener('focusout', e => {
+    if (e.relatedTarget && !banner.contains(e.relatedTarget)) setFilterTrayExpanded(false);
+  });
+  filterForm.addEventListener('reset', () => {
     queueMicrotask(() => {
       document.querySelectorAll('.filter-form input').forEach(el => { el.setCustomValidity(''); el.removeAttribute('aria-invalid'); });
       populateChannelFilter('');
@@ -1484,18 +1523,24 @@ function resolveFilter(map, rawValue) {
   return map.get(value) || (/^\d{1,20}$/.test(value) ? value : '');
 }
 
-function searchPageParams(params, page) {
+function searchPageParams(params, page, {paging = false, exact = false} = {}) {
   const target = new URLSearchParams(params);
+  if (paging) target.delete('offset');
+  if (exact && (target.get('scan') === 'true' || searchCursors[page - 1] === undefined)) {
+    target.set('cursor', 'true');
+    target.set('offset', (page - 1) * SEARCH_PAGE_SIZE);
+    target.delete('scan');
+  }
   if (target.get('cursor') === 'true') {
     target.delete('before');
-    if (searchCursors[page - 1]) target.set('before', searchCursors[page - 1]);
+    if (!target.has('offset') && searchCursors[page - 1]) target.set('before', searchCursors[page - 1]);
   }
   target.set('page', page);
-  target.set('limit', 50);
+  target.set('limit', SEARCH_PAGE_SIZE);
   return target;
 }
 
-async function doSearch(page, shouldScroll = false, reuseSubmitted = false) {
+async function doSearch(page, shouldScroll = false, reuseSubmitted = false, exact = false) {
   const paging = reuseSubmitted && shouldScroll;
   if (paging && $('searchResults').hasAttribute('aria-busy')) return;
   searchController?.abort();
@@ -1542,7 +1587,7 @@ async function doSearch(page, shouldScroll = false, reuseSubmitted = false) {
     params.set('cursor', 'true');
     searchCursors = [null];
   }
-  const target = searchPageParams(params, page);
+  const target = searchPageParams(params, page, {paging, exact});
   $('resultsSection').hidden = false;
   if (!paging) {
     $('resultsStatus').textContent = 'Searching…';
@@ -1558,19 +1603,21 @@ async function doSearch(page, shouldScroll = false, reuseSubmitted = false) {
   try {
     const data = await searchPages.load(target, searchController.signal);
     if (request !== searchRequest) return;
+    if (submittedSearch.get('scan') === 'true' && target.has('offset')) searchCursors = [null];
     submittedSearch = target;
     S.searchPage = page;
-    if (params.get('cursor') === 'true') {
-      searchCursors[page] = data.next_cursor;
+    if (target.get('cursor') === 'true') {
+      if (data.next_cursor) searchCursors[page] = data.next_cursor;
       if (data.scan) {
         submittedSearch.set('scan', 'true'); url.set('scan', 'true');
       }
     }
     history.replaceState(null, '', `${location.pathname}?${url}${location.hash || '#browse'}`);
-    searchPages.summarize(data, page, target);
     renderResults(data, params.get('q') || '');
+    const previousPage = target.get('cursor') === 'true' && searchCursors[page - 2] === undefined ? 1 : page - 1;
+    searchPages.summarize(data, page, target, {previousPage});
     if ((data.has_more ?? page < data.pages) && !data.partial) {
-      searchPages.prefetch(searchPageParams(target, page + 1));
+      searchPages.prefetch(searchPageParams(target, page + 1, {paging: true}));
     }
     if (shouldScroll && activeView === 'browse') {
       $('results-title').focus({preventScroll: true});
@@ -1639,26 +1686,6 @@ function renderResults(data, query) {
     row.append(messageAvatar(msg.author_id, msg.avatar_url), content); fragment.appendChild(row);
   });
   results.replaceChildren(fragment);
-  renderPagination(data.page, data.pages, data.has_more, data.partial);
-}
-
-function renderPagination(page, pages, hasMore, partial) {
-  const pagination = $('pagination');
-  pagination.replaceChildren(); pagination.hidden = pages === null ? page === 1 && !hasMore : pages <= 1;
-  // Shared or reloaded links may lack earlier cursors. Never label a jump to
-  // the beginning as "previous" or silently reset the current page number.
-  const previousPage = pages === null && searchCursors[page - 2] === undefined ? 1 : page - 1;
-  const previousLabel = previousPage < page - 1 ? 'first page' : 'previous';
-  for (const [label, target, disabled] of [[previousLabel, previousPage, page === 1], ['next', page + 1, pages === null ? !hasMore : page >= pages]]) {
-    const button = ce('button', 'page-control'); button.type = 'button'; button.textContent = label === 'next' && partial ? 'search older' : label; button.disabled = disabled;
-    button.addEventListener('click', () => doSearch(target, true, true));
-    if (label === 'next') {
-      const readout = ce('div', 'page-readout');
-      readout.textContent = pages === null ? `Page ${n(page)}` : `Page ${n(page)} of ${n(pages)}`;
-      pagination.appendChild(readout);
-    }
-    pagination.appendChild(button);
-  }
 }
 
 

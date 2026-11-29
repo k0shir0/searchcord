@@ -55,6 +55,7 @@ pub struct SearchOptions {
     pub date_from: Option<String>,
     pub date_to: Option<String>,
     pub before: Option<i64>,
+    pub offset: Option<i64>,
     pub limit: usize,
     pub refresh_images: bool,
     pub scan: bool,
@@ -69,6 +70,7 @@ impl Default for SearchOptions {
             date_from: None,
             date_to: None,
             before: None,
+            offset: None,
             limit: 40,
             refresh_images: false,
             scan: false,
@@ -185,6 +187,12 @@ fn checked_query(query: &Query) -> Result<Query, ArchiveError> {
             "Search limit must be between 1 and 100",
         ));
     }
+    if let Some(offset) = query.offset {
+        if offset < 0 {
+            return Err(ArchiveError::new(422, "Search offset must be nonnegative"));
+        }
+        query.scan = false;
+    }
     Ok(query)
 }
 
@@ -285,7 +293,7 @@ impl Archive {
     pub fn raw_search(&self, query: &Query) -> Result<Page, ArchiveError> {
         let query = checked_query(query)?;
         match self.execute_search(&query) {
-            Err(error) if error.status == 408 && !query.scan => {
+            Err(error) if error.status == 408 && !query.scan && query.offset.is_none() => {
                 let mut scan = query;
                 scan.scan = true;
                 self.execute_search(&scan)
@@ -335,6 +343,7 @@ impl Archive {
             lower,
             upper,
             before: options.before,
+            offset: options.offset,
             limit: options.limit,
             scan: options.scan,
             window: self.scan_window,

@@ -28,6 +28,8 @@ to the launchers. The archive can stay in its existing folder.
 
 The collector uses http://127.0.0.1:8000 and the viewer uses port 8001. Pass
 --host or --port to change the binding. The collector accepts --no-browser.
+Use the same host and port for the collector UI and API. The collector's
+/docs page links to the local OpenAPI schema.
 Direct binary launches resolve relative archive paths beside the executable.
 The packaged Windows launchers resolve them beside the launchers and default
 to data/searchcord.db.
