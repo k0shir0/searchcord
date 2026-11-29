@@ -86,7 +86,7 @@ Major milestones by the date they reached `main` (America/Chicago).
 
 | Date | Update |
 | --- | --- |
-| 2026-11-28 | Restored the original Browse interactions, added numbered search pages, and sped up archive search. [v1.1.2](https://github.com/k0shir0/searchcord/releases/tag/v1.1.2) |
+| 2026-11-28 | Restored the original Browse interactions, added numbered search pages, and sped up archive search. [v1.0.1](https://github.com/k0shir0/searchcord/releases/tag/v1.0.1) |
 | 2026-11-07 | First stable Rust release. Added prebuilt Windows, Linux and macOS downloads and Windows x64 updates. [v1.0.0](https://github.com/k0shir0/searchcord/releases/tag/v1.0.0) |
 | 2026-11-05 | The collector, search viewer and archive tools moved to Rust. Existing archives and the browser interface carry forward. Live monitoring now recovers paused after a restart. [#27](https://github.com/k0shir0/searchcord/pull/27) |
 | 2026-11-05 | Added compact image storage, geometric avatars and tools to shrink an existing media cache. [#8](https://github.com/k0shir0/searchcord/pull/8) |
