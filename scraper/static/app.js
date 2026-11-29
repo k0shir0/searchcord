@@ -145,8 +145,6 @@ function initCommands() {
     await navigateView('browse');
     $('searchInput').focus();
   };
-  $('openCommands').addEventListener('click', open);
-  if (/Mac|iPhone|iPad/.test(navigator.platform)) $('commandHint').textContent = '⌘ K';
   input.addEventListener('input', filter);
   menu.addEventListener('keydown', event => {
     const choices = [input, ...buttons.filter(button => !button.parentElement.hidden)];
@@ -1392,6 +1390,10 @@ function setFilterTrayExpanded(expanded) {
 function initSearch() {
   const input = $('searchInput');
   const banner = $('queryBlock');
+  const queryForm = $('queryForm');
+  const filterForm = $('filterForm');
+  const filterTray = $('filterTray');
+  const filterControls = [...filterForm.querySelectorAll('label, button')];
   const prompts = [input.placeholder, 'try “bug reports”', 'try “meeting notes”', 'try “weekend plans”'];
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let promptIndex = 0;
@@ -1401,12 +1403,12 @@ function initSearch() {
     input.placeholder = prompts[promptIndex];
   }, 4000);
 
-  $('queryForm').addEventListener('submit', e => { e.preventDefault(); doSearch(1, true); });
-  $('filterForm').addEventListener('submit', e => { e.preventDefault(); doSearch(1, true); });
+  queryForm.addEventListener('submit', e => { e.preventDefault(); doSearch(1, true); });
+  filterForm.addEventListener('submit', e => { e.preventDefault(); doSearch(1, true); });
   input.addEventListener('focus', () => setFilterTrayExpanded(true));
   input.addEventListener('click', () => setFilterTrayExpanded(true));
   banner.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !$('filterTray').inert) {
+    if (e.key === 'Escape' && !filterTray.inert) {
       input.focus();
       setFilterTrayExpanded(false);
     }
@@ -1414,10 +1416,24 @@ function initSearch() {
   document.addEventListener('pointerdown', e => {
     if (!banner.contains(e.target)) setFilterTrayExpanded(false);
   });
+  banner.addEventListener('click', e => {
+    if (filterTray.inert || queryForm.contains(e.target) || filterControls.some(control => control.contains(e.target))) return;
+    const style = getComputedStyle(banner);
+    const queryClearance = parseFloat(style.getPropertyValue('--query-clearance'));
+    const filterClearance = parseFloat(style.getPropertyValue('--filter-clearance'));
+    const near = (control, clearance) => {
+      const {left, right, top, bottom} = control.getBoundingClientRect();
+      return e.clientX >= left - clearance && e.clientX <= right + clearance &&
+        e.clientY >= top - clearance && e.clientY <= bottom + clearance;
+    };
+    if (!near(queryForm, queryClearance) && !filterControls.some(control => near(control, filterClearance))) {
+      setFilterTrayExpanded(false);
+    }
+  });
   banner.addEventListener('focusout', e => {
     if (e.relatedTarget && !banner.contains(e.relatedTarget)) setFilterTrayExpanded(false);
   });
-  $('filterForm').addEventListener('reset', () => {
+  filterForm.addEventListener('reset', () => {
     queueMicrotask(() => {
       document.querySelectorAll('.filter-form input').forEach(el => { el.setCustomValidity(''); el.removeAttribute('aria-invalid'); });
       populateChannelFilter('');

@@ -37,9 +37,10 @@ before collecting data.
 3. In **Browse**, focus the search field to reveal filters for server, channel, author and date. Click an author in the results to see their saved profile.
 
 Results appear while Searchcord counts matches in the background. In Browse and
-Search only, use the page numbers below the results or select **…** to enter a
-page number. The next page starts loading as you approach the bottom. If
-Searchcord needs to check the archive in chunks, use **Search older** to continue.
+Search only, use the page numbers below the results or select **…**, type a page
+number in its place, and press Enter. The next page starts loading as you
+approach the bottom. If Searchcord needs to check the archive in chunks, use
+**Search older** to continue.
 
 Profiles start loading archived server activity as soon as you open them. The collector rebuilds its author index once on the first start after this update, which may take longer on large archives.
 4. In **Stats**, explore activity and open the matching messages.
@@ -57,8 +58,7 @@ Selecting a server shows message channels the active account can view and read.
 Channel checks run without the collector's built-in pacing delay and honor
 Discord's rate limits.
 
-Use **/** to focus message search. Open the command menu with **Go to** at the
-bottom of the page or **Ctrl+K** (**⌘K** on macOS).
+Use **/** to focus message search.
 
 ## Search only
 

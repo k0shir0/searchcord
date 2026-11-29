@@ -36,24 +36,44 @@ class SearchPages {
     return button;
   }
 
-  jumpDialog(pages) {
-    const dialog = document.createElement('dialog');
-    dialog.className = 'page-jump';
-    dialog.setAttribute('aria-label', 'Jump to page');
-    dialog.innerHTML = '<form><label>Page number <input type="number" min="1" step="1" required autofocus></label><button type="button" class="page-control">Cancel</button><button class="page-control">Go</button></form>';
-    const form = dialog.querySelector('form');
-    const input = form.querySelector('input');
-    input.max = pages;
-    form.querySelector('button[type="button"]').addEventListener('click', () => dialog.close());
-    form.addEventListener('submit', event => {
-      event.preventDefault();
-      const target = input.valueAsNumber;
-      dialog.close();
-      this.navigate(target, true);
+  editJump(button, pages) {
+    const input = document.createElement('input');
+    const position = this.position.textContent;
+    const range = `1 to ${this.number.format(pages)}`;
+    input.className = 'page-control';
+    input.style.inlineSize = button.style.inlineSize;
+    input.type = 'text';
+    input.inputMode = 'numeric';
+    input.placeholder = '…';
+    input.setAttribute('aria-label', `Page number, ${range}`);
+    const restore = () => {
+      if (!input.isConnected) return;
+      input.replaceWith(button);
+      this.position.textContent = position;
+    };
+    input.addEventListener('blur', restore, {once: true});
+    input.addEventListener('input', () => {
+      input.removeAttribute('aria-invalid');
+      input.removeAttribute('aria-describedby');
+      this.position.textContent = position;
     });
-    dialog.addEventListener('close', () => dialog.remove(), {once: true});
-    document.body.append(dialog);
-    dialog.showModal();
+    input.addEventListener('keydown', event => {
+      if (event.isComposing || !['Enter', 'Escape'].includes(event.key)) return;
+      event.preventDefault();
+      const target = Number(input.value);
+      if (event.key === 'Enter' && (!/^\d+$/.test(input.value) || !Number.isSafeInteger(target) || target < 1 || target > pages)) {
+        input.setAttribute('aria-invalid', 'true');
+        input.setAttribute('aria-describedby', this.position.id);
+        this.position.textContent = `Enter a page from ${range}`;
+        input.select();
+        return;
+      }
+      restore();
+      button.focus({preventScroll: true});
+      if (event.key === 'Enter') this.navigate(target, true);
+    });
+    button.replaceWith(input);
+    input.focus({preventScroll: true});
   }
 
   renderPagination(data, page, pages) {
@@ -77,8 +97,8 @@ class SearchPages {
       if (target - previous > 1) {
         const jump = this.button('…');
         jump.setAttribute('aria-label', 'Jump to page');
-        jump.setAttribute('aria-haspopup', 'dialog');
-        jump.addEventListener('click', () => this.jumpDialog(pages));
+        jump.style.inlineSize = `max(40px, calc(${String(pages).length}ch + 12px))`;
+        jump.addEventListener('click', () => this.editJump(jump, pages));
         this.numbers.append(jump);
       }
       const button = this.button(this.number.format(target));
