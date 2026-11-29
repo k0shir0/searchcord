@@ -1379,20 +1379,29 @@ const searchPages = new SearchPages($('pagination'), $('resultsStatus'),
   (params, options) => api(`/api/search?${params}`, options));
 
 function setFilterTrayExpanded(expanded) {
-  $('filterToggle').setAttribute('aria-expanded', String(expanded));
-  $('filterTray').hidden = !expanded;
   $('queryBlock').classList.toggle('is-expanded', expanded);
+  $('searchInput').setAttribute('aria-expanded', String(expanded));
+  $('filterTray').inert = !expanded;
 }
 
 function initSearch() {
+  const input = $('searchInput');
+  const banner = $('queryBlock');
   $('queryForm').addEventListener('submit', e => { e.preventDefault(); doSearch(1, true); });
   $('filterForm').addEventListener('submit', e => { e.preventDefault(); doSearch(1, true); });
-  $('filterToggle').addEventListener('click', () => setFilterTrayExpanded($('filterTray').hidden));
-  $('queryBlock').addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !$('filterTray').hidden) {
+  input.addEventListener('focus', () => setFilterTrayExpanded(true));
+  input.addEventListener('click', () => setFilterTrayExpanded(true));
+  banner.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('filterTray').inert) {
+      input.focus();
       setFilterTrayExpanded(false);
-      $('filterToggle').focus();
     }
+  });
+  document.addEventListener('pointerdown', e => {
+    if (!banner.contains(e.target)) setFilterTrayExpanded(false);
+  });
+  banner.addEventListener('focusout', e => {
+    if (e.relatedTarget && !banner.contains(e.relatedTarget)) setFilterTrayExpanded(false);
   });
   $('filterForm').addEventListener('reset', () => {
     queueMicrotask(() => {
