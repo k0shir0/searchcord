@@ -20,7 +20,7 @@
 2. On Windows, extract the ZIP to a folder and open **Start Searchcord**. Your browser opens when the archive is ready.
 3. To update, close both Searchcord apps and open **Update Searchcord** in the same folder. Your archive, media and saved accounts stay in place.
 
-If you already use Searchcord on Windows, close it and extract the first release
+If you already use Searchcord on Windows, close it and extract the latest release
 into your existing Searchcord folder. Open **Start Searchcord** from there.
 
 See the [operating guide](scraper/deploy/native/README.txt) for Linux, macOS, and
@@ -78,13 +78,16 @@ the active token, Searchcord selects the first remaining token.
 
 ## Release timeline
 
+Searchcord versions have three parts. The first is for major changes, additions,
+or features. The second is for smaller features, large bug fixes, or design
+changes. The third is for small fixes, product and UI changes, or optimizations.
+
 Major milestones by the date they reached `main` (America/Chicago).
 
 | Date | Update |
 | --- | --- |
-| 2026-11-21 | Restored the Bauhaus design and improved search pagination and profile loading. [v0.3.1](https://github.com/k0shir0/searchcord/releases/tag/v0.3.1) |
-| 2026-11-21 | Performance and UI/UX changes, including faster archive search, simpler navigation and collection controls. [v0.3.0](https://github.com/k0shir0/searchcord/releases/tag/v0.3.0) |
-| 2026-11-07 | Added prebuilt downloads for Windows, Linux and macOS, with in-place updates on Windows x64. [v0.2.0](https://github.com/k0shir0/searchcord/releases/tag/v0.2.0) |
+| 2026-11-28 | Restored the original Browse interactions, added numbered search pages, and sped up archive search. [v1.1.2](https://github.com/k0shir0/searchcord/releases/tag/v1.1.2) |
+| 2026-11-07 | First stable Rust release. Added prebuilt Windows, Linux and macOS downloads and Windows x64 updates. [v1.0.0](https://github.com/k0shir0/searchcord/releases/tag/v1.0.0) |
 | 2026-11-05 | The collector, search viewer and archive tools moved to Rust. Existing archives and the browser interface carry forward. Live monitoring now recovers paused after a restart. [#27](https://github.com/k0shir0/searchcord/pull/27) |
 | 2026-11-05 | Added compact image storage, geometric avatars and tools to shrink an existing media cache. [#8](https://github.com/k0shir0/searchcord/pull/8) |
 | 2026-10-11 | Collection queues stay tied to the selected account when switching tokens. [#4](https://github.com/k0shir0/searchcord/pull/4) |
