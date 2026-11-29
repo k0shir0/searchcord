@@ -230,18 +230,15 @@ fn unchanged_viewer_search_pagination_profiles_filters_and_privacy_work_in_brows
     );
     browser.js("document.querySelector('#searchInput').value='common'; document.querySelector('#searchForm').requestSubmit(); return true;");
     browser.wait("return document.querySelectorAll('#messages .result-row').length===50 && document.querySelector('#resultBody').getAttribute('aria-busy')==='false'");
-    assert_eq!(
-        browser.js("return document.querySelector('#pageNumber').textContent"),
-        "Page 1"
-    );
+    browser.wait("return document.querySelector('#pageNumber').textContent==='Page 1 of 2'");
     browser.click("#nextPage");
-    browser.wait("return document.querySelector('#pageNumber').textContent==='Page 2' && document.querySelector('#resultBody').getAttribute('aria-busy')==='false'");
+    browser.wait("return document.querySelector('#pageNumber').textContent==='Page 2 of 2' && document.querySelector('#resultBody').getAttribute('aria-busy')==='false'");
     assert_eq!(
         browser.js("return document.querySelectorAll('#messages .result-row').length"),
         30
     );
     browser.click("#previousPage");
-    browser.wait("return document.querySelector('#pageNumber').textContent==='Page 1'");
+    browser.wait("return document.querySelector('#pageNumber').textContent==='Page 1 of 2'");
     browser.click("#filterToggle");
     browser.wait("return !document.querySelector('#filterTray').hidden");
     browser.js("const input=document.querySelector('#author'); input.value='30'; input.dispatchEvent(new Event('change',{bubbles:true})); return true;");

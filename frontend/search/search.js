@@ -7,8 +7,8 @@ const dateFields = [$('#dateFrom'), $('#dateTo')];
 const number = new Intl.NumberFormat();
 const dateFormat = new Intl.DateTimeFormat(undefined, {dateStyle:'medium', timeStyle:'short'});
 const searchPages = new SearchPages($('#pagination'), $('#resultStatus'),
-  (params, {signal, priority}) => json(`/api/search?${params}`, signal, priority));
-let request, generation = 0, current = null, nextCursor = null, page = 1;
+  (params, {signal, priority}) => json(`/api/search?${params}`, signal, priority), navigatePage);
+let request, generation = 0, current = null, page = 1;
 let cursors = [null];
 let activeProfile = null, profileRequest = 0;
 const suggestionRequests = new Map();
@@ -140,7 +140,7 @@ $('#messages').addEventListener('click', event => {
   const author = event.target.closest('button[data-profile-id]');
   if (author) openProfile(author.dataset.profileId);
 });
-async function run(params, {push=true, cursor=null, targetPage=1, scroll=true, paging=false} = {}) {
+async function run(params, {push=true, cursor=null, offset=null, targetPage=1, scroll=true, paging=false} = {}) {
   const body = $('#resultBody');
   if (paging && body.getAttribute('aria-busy') === 'true') return;
   request?.abort();
@@ -156,25 +156,28 @@ async function run(params, {push=true, cursor=null, targetPage=1, scroll=true, p
     $('#pagination').hidden = true;
   }
   const url = new URLSearchParams(params);
-  url.set('limit', '50');
+  url.set('limit', SEARCH_PAGE_SIZE);
   if (cursor) url.set('before', cursor);
+  if (offset != null) url.set('offset', offset);
   try {
     const data = await searchPages.load(url, request.signal);
     if (version !== generation) return;
+    if (offset != null && current?.has('scan')) cursors = [cursors[0]];
     if (data.scan) { params.set('scan','true'); url.set('scan','true'); }
     current = new URLSearchParams(params);
-    nextCursor = data.next_cursor;
+    const nextCursor = data.next_cursor;
     page = targetPage;
+    if (offset == null) cursors[page - 1] = cursor;
+    if (nextCursor) cursors[page] = nextCursor;
     render(data.messages, params.get('q') || '');
-    searchPages.summarize(data, page, url, {scopeBefore: cursors[0] ?? null});
+    searchPages.summarize(data, page, url, {
+      scopeBefore: cursors[0] ?? null,
+      previousPage: cursors[page - 2] === undefined ? 1 : page - 1
+    });
     $('#emptyState').hidden = data.partial || data.messages.length > 0;
-    $('#nextPage').textContent = data.partial ? 'Search older' : 'Next';
-    $('#pageNumber').textContent = `Page ${page}`;
-    $('#previousPage').disabled = page === 1;
-    $('#nextPage').disabled = !data.has_more;
-    $('#pagination').hidden = page === 1 && !data.has_more;
     if (nextCursor && !data.partial) {
       const next = new URLSearchParams(url);
+      next.delete('offset');
       next.set('before', nextCursor);
       searchPages.prefetch(next);
     }
@@ -182,6 +185,8 @@ async function run(params, {push=true, cursor=null, targetPage=1, scroll=true, p
       const address = new URLSearchParams(url);
       address.delete('limit');
       address.set('search','1');
+      address.set('page', page);
+      if (cursors[0]) address.set('scope_before', cursors[0]);
       history.pushState({cursors, page}, '', `?${address}`);
     }
     if (scroll) {
@@ -191,7 +196,9 @@ async function run(params, {push=true, cursor=null, targetPage=1, scroll=true, p
   } catch (exception) {
     if (exception.name === 'AbortError' || version !== generation) return;
     error(exception.message || 'Could not connect. Check the display server and try again.');
-    if (!paging) {
+    if (paging) {
+      $('#resultStatus').textContent = `Page ${targetPage} could not load. ${exception.message}`;
+    } else {
       $('#messages').replaceChildren();
       $('#emptyState').hidden = true;
       $('#resultStatus').textContent = 'Search failed. Try again using the search above.';
@@ -290,14 +297,18 @@ $('#guild').addEventListener('input', () => {
   clearTimeout(suggestionTimers.get($('#channel')));
 });
 for (const input of [...filters, ...dateFields]) input.addEventListener('change', () => submitSearch());
-$('#nextPage').addEventListener('click', () => {
-  if (!nextCursor || !current) return;
-  cursors[page] = nextCursor;
-  run(current, {cursor:nextCursor,targetPage:page+1,paging:true});
-});
-$('#previousPage').addEventListener('click', () => {
-  if (page > 1 && current) run(current, {cursor:cursors[page-2],targetPage:page-1,paging:true});
-});
+function navigatePage(targetPage, exact) {
+  if (!current) return;
+  const cursor = cursors[targetPage - 1];
+  if (exact && (current.has('scan') || cursor === undefined)) {
+    const params = new URLSearchParams(current);
+    params.delete('scan');
+    const offset = (targetPage - 1) * SEARCH_PAGE_SIZE;
+    run(params, {cursor:cursors[0], offset, targetPage, paging:true});
+  } else {
+    run(current, {cursor, targetPage, paging:true});
+  }
+}
 function focusSearch() {
   if(activeProfile)setProfileSearch(true);
   else searchInput.focus();
@@ -310,13 +321,20 @@ function setProfileSearch(open) {
 $('#editSearch').addEventListener('click', focusSearch);
 function restore() {
   const url = new URLSearchParams(location.search);
+  const cursor = url.get('before');
+  const addressPage = Number(url.get('page'));
+  const targetPage = Number.isSafeInteger(addressPage) && addressPage > 0 ? addressPage : history.state?.page || 1;
+  const offset = url.get('offset') ?? (targetPage > 1 && !cursor ? (targetPage - 1) * SEARCH_PAGE_SIZE : null);
+  const scope = url.get('scope_before') ?? (targetPage === 1 ? cursor : null);
+  cursors = history.state?.cursors || [scope];
+  if (offset == null && cursor) cursors[targetPage - 1] = cursor;
+  for (const key of ['before', 'offset', 'page', 'scope_before']) url.delete(key);
   searchInput.value = url.get('q') || '';
   filters.forEach(input => {input.value = url.get(input.dataset.param) || '';});
   dateFields.forEach(input => {input.value = url.get(input.name) || '';});
   error(); tray(false);
   if(url.has('profile')) {
-    cursors=history.state?.cursors || [url.get('before')];page=history.state?.page||1;
-    openProfile(url.get('profile'),{push:false,params:url,cursor:url.get('before'),targetPage:page,scroll:false});return;
+    openProfile(url.get('profile'),{push:false,params:url,cursor,offset,targetPage,scroll:false});return;
   }
   closeProfile(false);
   if (!url.has('search') && !url.has('q')) {
@@ -326,16 +344,10 @@ function restore() {
     $('#resultBody').setAttribute('aria-busy','false');
     return;
   }
-  const cursor = url.get('before');
-  cursors = history.state?.cursors || [null];
-  page = history.state?.page || 1;
-  // A directly opened deep link has no earlier cursor history. Its first page
-  // is the linked position; subsequent next/previous navigation remains valid.
-  if (!history.state?.cursors) cursors = [cursor];
-  url.delete('search'); url.delete('before');
-  run(url, {push:false,cursor,targetPage:page,scroll:false});
+  url.delete('search');
+  run(url, {push:false,cursor,offset,targetPage,scroll:false});
 }
-async function openProfile(uid,{push=true,params=null,cursor=null,targetPage=1,scroll=true}={}) {
+async function openProfile(uid,{push=true,params=null,cursor=null,offset=null,targetPage=1,scroll=true}={}) {
   profileRequest++; activeProfile=uid;
   request?.abort();generation++;
   document.body.classList.add('has-profile');$('#profileSection').hidden=false;$('#profileSearchToggle').hidden=false;
@@ -346,7 +358,7 @@ async function openProfile(uid,{push=true,params=null,cursor=null,targetPage=1,s
   const query=new URLSearchParams(params||{});query.delete('before');query.delete('search');
   query.set('profile',uid);query.set('author_id',uid);
   const profileLoading=profileView.open(uid);
-  const resultsLoading=run(query,{push,cursor,targetPage,scroll:false});
+  const resultsLoading=run(query,{push,cursor,offset,targetPage,scroll:false});
   if(scroll){
     $('#closeProfile').focus({preventScroll:true});
     $('#profileSection').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});

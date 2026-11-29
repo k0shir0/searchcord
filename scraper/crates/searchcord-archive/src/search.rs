@@ -14,6 +14,7 @@ pub struct Query {
     pub lower: Option<i64>,
     pub upper: Option<i64>,
     pub before: Option<i64>,
+    pub offset: Option<i64>,
     pub limit: usize,
     pub scan: bool,
     pub window: usize,
@@ -28,6 +29,7 @@ impl Default for Query {
             lower: None,
             upper: None,
             before: None,
+            offset: None,
             limit: 40,
             scan: false,
             window: 16384,
@@ -381,6 +383,7 @@ fn packed_ids(
             where_sql(&scope.conditions),
         ))?;
         let mut result = Vec::with_capacity(take);
+        let mut skip = query.offset.unwrap_or(0);
         let literal = SqlValue::Text(format!("%{}%", like_literal(q)));
         while let Some(row) = blocks.next()? {
             let block: i64 = row.get(0)?;
@@ -388,7 +391,7 @@ fn packed_ids(
                 SqlValue::Integer((block - 1) * block_rows + 1),
                 SqlValue::Integer(block * block_rows),
             ];
-            let limit = SqlValue::Integer((take - result.len()) as i64);
+            let limit = SqlValue::Integer(((take - result.len()) as i64).saturating_add(skip));
             let params = scope
                 .parameters
                 .iter()
@@ -396,7 +399,11 @@ fn packed_ids(
                 .chain([&literal, &limit]);
             let mut rows = matches.query(params_from_iter(params))?;
             while let Some(row) = rows.next()? {
-                result.push(row.get(0)?);
+                if skip == 0 {
+                    result.push(row.get(0)?);
+                } else {
+                    skip -= 1;
+                }
             }
             if result.len() == take {
                 break;
@@ -410,11 +417,14 @@ fn packed_ids(
     } else {
         ""
     };
-    scope.parameters.push(SqlValue::Integer(take as i64));
+    scope.parameters.extend([
+        SqlValue::Integer(take as i64),
+        SqlValue::Integer(query.offset.unwrap_or(0)),
+    ]);
     ids(
         db,
         &format!(
-            "SELECT m.rowid FROM {relation}{hint} WHERE {} ORDER BY {order} DESC LIMIT ?",
+            "SELECT m.rowid FROM {relation}{hint} WHERE {} ORDER BY {order} DESC LIMIT ? OFFSET ?",
             where_sql(&scope.conditions)
         ),
         &scope.parameters,
@@ -613,7 +623,34 @@ pub fn standard_search(db: &Connection, query: &Query) -> rusqlite::Result<Page>
     let literal = format!("%{}%", like_literal(q));
     let take = query.limit + 1;
     let mut scan_cursor = None;
-    let candidates = if query.scan {
+    let candidates = if let Some(offset) = query.offset {
+        let source = if let Some(matched) = trigram_query(q) {
+            if let Some((index, _)) = standard_scope_index(db, query)? {
+                format!("messages INDEXED BY {index}")
+            } else {
+                conditions.push(
+                    "rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)".into(),
+                );
+                parameters.push(SqlValue::Text(matched));
+                "messages".into()
+            }
+        } else {
+            "messages".into()
+        };
+        if !q.is_empty() {
+            conditions.push("content LIKE ? ESCAPE '!'".into());
+            parameters.push(SqlValue::Text(literal));
+        }
+        parameters.extend([SqlValue::Integer(take as i64), SqlValue::Integer(offset)]);
+        ids(
+            db,
+            &format!(
+                "SELECT id FROM {source} WHERE {} ORDER BY id DESC LIMIT ? OFFSET ?",
+                where_sql(&conditions)
+            ),
+            &parameters,
+        )?
+    } else if query.scan {
         let mut params = bound_params;
         params.push(SqlValue::Integer(query.window as i64 - 1));
         let tail = ids(

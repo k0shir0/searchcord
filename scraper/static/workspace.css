@@ -238,6 +238,14 @@ button:disabled { cursor: default; opacity: .45; }
 .command-menu li button { width: 100%; text-align: left; }
 .command-menu button:hover { background: var(--paper); }
 input:not([type="checkbox"]):focus-visible, textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.query-form input:focus-visible { outline: none; }
+.query-form input:placeholder-shown { text-align: center; }
+@media (min-width: 561px) {
+  .query-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .query-form input { grid-row: 1; grid-column: 1; }
+  .query-form input:placeholder-shown { grid-column-end: -1; }
+  .query-form button { grid-row: 1; grid-column: 2; }
+}
 @media (min-width: 801px) and (max-width: 1050px) {
   .query-block .filter-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

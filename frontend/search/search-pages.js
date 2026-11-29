@@ -1,13 +1,93 @@
 'use strict';
 
+const SEARCH_PAGE_SIZE = 50;
+
 // Shared by Browse and the read-only search viewer.
 class SearchPages {
-  constructor(pagination, status, fetchPage) {
+  constructor(pagination, status, fetchPage, navigate) {
     this.pagination = pagination;
     this.status = status;
     this.fetchPage = fetchPage;
     this.pages = new Map();
     this.number = new Intl.NumberFormat();
+    this.navigate = navigate;
+    this.previous = this.button('Previous', 'previousPage');
+    this.next = this.button('Next', 'nextPage');
+    this.numbers = document.createElement('div');
+    this.numbers.className = 'page-numbers';
+    this.position = document.createElement('span');
+    this.position.id = 'pageNumber';
+    this.position.className = 'page-readout';
+    this.previous.addEventListener('click', () => {
+      const {data, page, previousPage} = this.visible;
+      const exact = this.total != null && !data.scan;
+      this.navigate(exact ? page - 1 : previousPage, exact);
+    });
+    this.next.addEventListener('click', () => this.navigate(this.visible.page + 1, false));
+    this.pagination.replaceChildren(this.previous, this.numbers, this.next, this.position);
+  }
+
+  button(text, id) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'page-control';
+    button.textContent = text;
+    if (id) button.id = id;
+    return button;
+  }
+
+  jumpDialog(pages) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'page-jump';
+    dialog.setAttribute('aria-label', 'Jump to page');
+    dialog.innerHTML = '<form><label>Page number <input type="number" min="1" step="1" required autofocus></label><button type="button" class="page-control">Cancel</button><button class="page-control">Go</button></form>';
+    const form = dialog.querySelector('form');
+    const input = form.querySelector('input');
+    input.max = pages;
+    form.querySelector('button[type="button"]').addEventListener('click', () => dialog.close());
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const target = input.valueAsNumber;
+      dialog.close();
+      this.navigate(target, true);
+    });
+    dialog.addEventListener('close', () => dialog.remove(), {once: true});
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  renderPagination(data, page, pages) {
+    const hasMore = data.has_more ?? page < data.pages;
+    const numbered = pages != null && !data.scan;
+    this.pagination.hidden = page === 1 && !hasMore && !pages;
+    this.previous.disabled = page === 1;
+    this.previous.textContent = !numbered && this.visible.previousPage < page - 1 ? 'First page' : 'Previous';
+    this.next.disabled = !hasMore;
+    this.next.textContent = data.partial ? 'Search older' : 'Next';
+    this.position.textContent = numbered ? `Page ${this.number.format(page)} of ${this.number.format(pages)}`
+      : pages == null ? `Page ${this.number.format(page)}` : `${this.number.format(pages)} pages`;
+    this.numbers.replaceChildren();
+    if (!pages) return;
+
+    const start = Math.max(1, Math.min(page - 1, pages - 2));
+    const displayed = new Set([1, start, start + 1, start + 2, pages]);
+    let previous = 0;
+    for (const target of displayed) {
+      if (target > pages) continue;
+      if (target - previous > 1) {
+        const jump = this.button('…');
+        jump.setAttribute('aria-label', 'Jump to page');
+        jump.setAttribute('aria-haspopup', 'dialog');
+        jump.addEventListener('click', () => this.jumpDialog(pages));
+        this.numbers.append(jump);
+      }
+      const button = this.button(this.number.format(target));
+      button.setAttribute('aria-label', `Page ${this.number.format(target)}`);
+      if (numbered && target === page) button.setAttribute('aria-current', 'page');
+      else button.addEventListener('click', () => this.navigate(target, true));
+      this.numbers.append(button);
+      previous = target;
+    }
   }
 
   reset() {
@@ -87,9 +167,10 @@ class SearchPages {
       : this.countUnavailable && this.total == null ? ' · Total unavailable'
       : this.total == null ? ' · Counting…' : '';
     this.status.textContent = `${count} · ${position}${detail}`;
+    this.renderPagination(data, page, this.total == null ? null : Math.ceil(this.total / limit));
   }
 
-  summarize(data, page, params, {scopeBefore = null} = {}) {
+  summarize(data, page, params, {scopeBefore = null, previousPage = page - 1} = {}) {
     const limit = Number(params.get('limit'));
     if (data.total != null) {
       this.total = data.total;
@@ -97,7 +178,7 @@ class SearchPages {
       this.total = data.messages.length;
     } else if (this.total == null && !this.countRequest && !this.countUnavailable) {
       const query = new URLSearchParams(params);
-      for (const key of ['page', 'limit', 'scan', 'cursor', 'before', 'search', 'profile']) query.delete(key);
+      for (const key of ['page', 'limit', 'scan', 'cursor', 'before', 'search', 'profile', 'offset']) query.delete(key);
       if (scopeBefore) query.set('before', scopeBefore);
       const request = new AbortController();
       this.countRequest = request;
@@ -114,7 +195,7 @@ class SearchPages {
           this.describe(this.visible.data, this.visible.page, this.visible.limit);
         });
     }
-    this.visible = {data, page, limit};
+    this.visible = {data, page, limit, previousPage};
     this.describe(data, page, limit);
   }
 }

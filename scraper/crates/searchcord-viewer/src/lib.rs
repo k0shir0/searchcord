@@ -220,6 +220,7 @@ fn api(archive: &Archive, path: &str, query: &str) -> Response {
                 date_from: v.string("date_from"),
                 date_to: v.string("date_to"),
                 before: v.number("before", None, 1, i64::MAX),
+                offset: v.number("offset", None, 0, i64::MAX),
                 limit: v.number("limit", Some(40), 1, 100).unwrap_or(40) as usize,
                 scan: v.boolean("scan"),
                 ..SearchOptions::default()

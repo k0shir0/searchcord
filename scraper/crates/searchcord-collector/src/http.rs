@@ -808,17 +808,19 @@ async fn api<C: Clock>(
             let cursor = v.boolean("cursor");
             let scan = v.boolean("scan");
             let before = v.number("before", None, 1, i64::MAX);
+            let offset = v.number("offset", None, 0, i64::MAX);
             valid(&v)?;
             let options = SearchOptions {
                 limit: limit as usize,
                 before,
+                offset,
                 scan,
                 refresh_images: true,
                 ..options
             };
             let path = app.path.clone();
             blocking(move || {
-                if cursor {
+                if cursor || offset.is_some() {
                     let mut result = Archive::new(path, false).search(&options)?;
                     result["total"] = Value::Null;
                     result["pages"] = Value::Null;

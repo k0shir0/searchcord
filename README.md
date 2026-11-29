@@ -36,7 +36,10 @@ before collecting data.
 2. In **Scrape**, select **connect Discord**, queue channels or direct messages and select **start scraping**. Leave the message limit blank to collect full history. If you clear the queue, use **Undo** to restore it before making another queue change.
 3. In **Browse**, focus the search field to reveal filters for server, channel, author and date. Click an author in the results to see their saved profile.
 
-Results show the total matches and page count above the messages when the archive can count them. The next page starts loading as you approach the bottom. If Searchcord needs to check the archive in chunks, use **Search older** to continue.
+Results appear while Searchcord counts matches in the background. In Browse and
+Search only, use the page numbers below the results or select **…** to enter a
+page number. The next page starts loading as you approach the bottom. If
+Searchcord needs to check the archive in chunks, use **Search older** to continue.
 
 Profiles start loading archived server activity as soon as you open them. The collector rebuilds its author index once on the first start after this update, which may take longer on large archives.
 4. In **Stats**, explore activity and open the matching messages.
