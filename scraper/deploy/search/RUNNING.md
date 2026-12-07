@@ -37,11 +37,3 @@ docker run --rm -p 8001:8001 -v /absolute/archive-folder:/app/data:ro searchcord
 
 The mounted folder must contain `searchcord.db`. The image runs as a non-root
 user and starts the viewer in snapshot mode.
-
-## Hosting and archive updates
-
-Keep archives private. The viewer has no built-in login. A hosted deployment
-needs access control and HTTPS provided by its host.
-
-To update the archive used by the viewer, export to a new file and restart the
-viewer with that file. Retain the previous file for rollback.
