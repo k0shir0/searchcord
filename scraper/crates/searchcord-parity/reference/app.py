@@ -230,7 +230,7 @@ async def lifespan(app: FastAPI):
             scrapes.reset()
             live_monitors.clear()
 
-app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 APP_INSTANCE_ID = uuid.uuid4().hex
 
 COLLECTOR_CSP = (
@@ -259,13 +259,6 @@ async def browser_security(request: Request, call_next):
     if api_request:
         response.headers.setdefault("Cache-Control", "private, no-store")
     return response
-
-
-@app.api_route("/docs", methods=["GET", "HEAD"], include_in_schema=False)
-@app.api_route("/redoc", methods=["GET", "HEAD"], include_in_schema=False)
-@app.api_route("/docs/oauth2-redirect", methods=["GET", "HEAD"], include_in_schema=False)
-async def api_documentation():
-    return FileResponse(STATIC_DIR / "api-docs.html")
 
 
 @app.middleware("http")
