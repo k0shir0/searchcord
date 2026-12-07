@@ -116,7 +116,7 @@
 # Native packaging and search deployment
 !/scraper/deploy/
 !/scraper/deploy/native/
-!/scraper/deploy/native/README.txt
+!/scraper/deploy/native/README.md
 !/scraper/deploy/native/BUILD.md
 !/scraper/deploy/native/package.ps1
 !/scraper/deploy/native/update.ps1
@@ -124,7 +124,7 @@
 !/scraper/deploy/search/
 !/scraper/deploy/search/Dockerfile
 !/scraper/deploy/search/Dockerfile.dockerignore
-!/scraper/deploy/search/RUNNING.txt
+!/scraper/deploy/search/RUNNING.md
 
 !/scraper/crates/searchcord-viewer/
 !/scraper/crates/searchcord-viewer/Cargo.toml

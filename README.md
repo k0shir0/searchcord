@@ -23,7 +23,7 @@
 If you already use Searchcord on Windows, close it and extract the latest release
 into your existing Searchcord folder. Open **Start Searchcord** from there.
 
-See the [operating guide](scraper/deploy/native/README.txt) for Linux, macOS, and
+See the [operating guide](scraper/deploy/native/README.md) for Linux, macOS, and
 existing archives in a custom location. [Build from source](scraper/deploy/native/BUILD.md)
 if you prefer.
 
@@ -65,7 +65,7 @@ Use **/** to focus message search.
 On Windows, open **Start Searchcord Search** and visit <http://127.0.0.1:8001>.
 You can search an existing archive without connecting a Discord account.
 
-See the [viewer guide](scraper/deploy/search/RUNNING.txt) for custom archives and hosting.
+See the [viewer guide](scraper/deploy/search/RUNNING.md) for custom archives and hosting.
 
 ## Your data
 
