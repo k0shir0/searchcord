@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center">Archive Discord messages. Search them locally. Share a separate, read-only viewer.</p>
+<p align="center">Archive Discord messages. Search them locally.</p>
 
 <p align="center">
   <a href="#get-started">Get started</a> ·
@@ -14,7 +14,7 @@
   <a href="#release-timeline">Release timeline</a>
 </p>
 
-## Get started
+## Get Started Installing Searchcord
 
 1. Download the package for your system from [GitHub Releases](https://github.com/k0shir0/searchcord/releases/latest).
 2. On Windows, extract the ZIP to a folder and open **Start Searchcord**. Your browser opens when the archive is ready.
@@ -27,7 +27,7 @@ See the [operating guide](scraper/deploy/native/README.txt) for Linux, macOS, an
 existing archives in a custom location. [Build from source](scraper/deploy/native/BUILD.md)
 if you prefer.
 
-## Use Searchcord
+## Users Guide
 
 Collection requires a Discord token. Read the [use warning in the license](LICENSE)
 before collecting data.
