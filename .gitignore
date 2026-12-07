@@ -20,6 +20,7 @@
 !/rust-toolchain.toml
 !/Start Searchcord.bat
 !/Start Searchcord Search.bat
+!/Update Searchcord.bat
 !/frontend/
 !/scraper/
 !/scraper/crates/
@@ -120,6 +121,7 @@
 !/scraper/deploy/native/BUILD.md
 !/scraper/deploy/native/package.ps1
 !/scraper/deploy/native/update.ps1
+!/scraper/deploy/native/update-source.ps1
 !/scraper/deploy/native/Update Searchcord.bat
 !/scraper/deploy/search/
 !/scraper/deploy/search/Dockerfile

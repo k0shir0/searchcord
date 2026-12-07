@@ -24,8 +24,11 @@ If you already use Searchcord on Windows, close it and extract the latest releas
 into your existing Searchcord folder. Open **Start Searchcord** from there.
 
 See the [operating guide](scraper/deploy/native/README.md) for Linux, macOS, and
-existing archives in a custom location. [Build from source](scraper/deploy/native/BUILD.md)
-if you prefer.
+existing archives in a custom location.
+
+For a Git checkout on Windows, use **Update Searchcord.bat** in the repository
+root to pull and rebuild the current branch. See the
+[build guide](scraper/deploy/native/BUILD.md) for prerequisites and the development branch.
 
 ## Users Guide
 
