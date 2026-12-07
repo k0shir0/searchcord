@@ -11,12 +11,9 @@ and rebuilds the Rust executables, including the embedded HTML, CSS and JS.
 It also builds when Git reports that the checkout is already up to date.
 Then open **Start Searchcord** or **Start Searchcord Search** from the same folder.
 
-To follow the development branch in a fresh clone, run these commands once.
-
-```sh
-git fetch origin
-git switch --track origin/dev/homepage
-```
+A fresh clone follows the default branch. To update a development checkout,
+use a local branch that contains **Update Searchcord.bat** and tracks the
+development branch on GitHub.
 
 If Git reports divergent history, resolve it before running the updater again.
 The updater uses the checkout's existing archive path and does not install a
