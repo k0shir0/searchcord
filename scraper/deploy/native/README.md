@@ -1,0 +1,111 @@
+# Searchcord native applications
+
+Download the archive for your system from [GitHub Releases](https://github.com/k0shir0/searchcord/releases/latest).
+
+## Features by operating system
+
+✅ Included · ❌ Unavailable in the native build
+
+| Feature | Windows (x64) | Linux (x64) | macOS (Apple silicon) |
+| --- | :---: | :---: | :---: |
+| Browser-based collector | ✅ | ✅ | ✅ |
+| Channel and thread discovery | ✅ | ✅ | ✅ |
+| Channel, thread, and DM history collection | ✅ | ✅ | ✅ |
+| Pause and resume collection across restarts | ✅ | ✅ | ✅ |
+| Fast scrape mode | ✅ | ✅ | ✅ |
+| Live monitoring | ✅ | ✅ | ✅ |
+| Archive observed message edits and deletions | ✅ | ✅ | ✅ |
+| Local media cache | ✅ | ✅ | ✅ |
+| Compact media storage | ✅ | ✅ | ✅ |
+| Extended profile collection | ✅ | ✅ | ✅ |
+| Invite queues | ✅ | ✅ | ✅ |
+| DM cleanup | ✅ | ✅ | ✅ |
+| Multiple saved Discord accounts | ✅ | ✅ | ✅ |
+| Encrypted credential vault | ✅ | ✅ | ✅ |
+| Credential vault bound to the Windows user (DPAPI) | ✅ | ❌ | ❌ |
+| Archive message cleanup | ✅ | ✅ | ✅ |
+| Filtered message search with pagination | ✅ | ✅ | ✅ |
+| Saved profiles and archived activity | ✅ | ✅ | ✅ |
+| Activity charts and rankings | ✅ | ✅ | ✅ |
+| ChatML export | ✅ | ✅ | ✅ |
+| Standalone read-only search viewer | ✅ | ✅ | ✅ |
+| Open standard v9 and v10 archives in the viewer | ✅ | ✅ | ✅ |
+| Open packed v101 snapshots in the viewer | ✅ | ✅ | ✅ |
+| Export search snapshots with optional media | ✅ | ✅ | ✅ |
+| Build a standalone viewer folder | ✅ | ✅ | ✅ |
+| Choose a custom archive location | ✅ | ✅ | ✅ |
+| Configure the host and port | ✅ | ✅ | ✅ |
+| Open the browser when the collector is ready | ✅ | ✅ | ✅ |
+| Start the collector with `--no-browser` | ✅ | ✅ | ✅ |
+| Local OpenAPI documentation | ✅ | ✅ | ✅ |
+| Legacy archive migration and recovery backups | ✅ | ✅ | ✅ |
+| Included `.bat` launchers | ✅ | ❌ | ❌ |
+| Included GitHub Releases updater | ✅ | ❌ | ❌ |
+
+## Start or update Searchcord
+
+### Windows
+
+Extract the full ZIP and open **Start Searchcord**. Your browser opens when the
+archive is ready. To browse an archive separately, open **Start Searchcord Search**
+and visit <http://127.0.0.1:8001>.
+
+To update, close both apps and open **Update Searchcord**. It checks GitHub
+Releases and installs a newer version when available. Your archive, cached media
+and saved accounts stay in place. Keep the launchers and the `app` folder together.
+
+For the first upgrade from an older Windows setup, close Searchcord and extract
+the release into your existing Searchcord folder. Open **Start Searchcord** from
+there. The launchers keep using the default data folder or the path in
+`SEARCHCORD_DATA_DIR`.
+
+### Linux and macOS
+
+Extract the archive for your system. From the extracted folder, run
+`./searchcord` for the collector or `./searchcord-search` for the read-only viewer.
+
+## Custom archives and command-line tools
+
+Archives can stay in their existing folders. On Windows, pass the same absolute
+path arguments to the launchers for the collector and viewer.
+
+```sh
+./searchcord --data-dir /absolute/path/to/collection-folder
+./searchcord-search --db /absolute/path/to/archive.db
+./searchcord-snapshot /absolute/source.db /absolute/new-snapshot.db --with-media
+./searchcord-package-search /absolute/new-viewer-folder
+```
+
+The collector defaults to <http://127.0.0.1:8000> and the viewer to
+<http://127.0.0.1:8001>. Pass `--host` or `--port` to change the binding. Use
+`--no-browser` to start the collector without opening a browser tab.
+
+Use the same host and port for the collector UI and API. The collector’s
+`/docs` page links to the local OpenAPI schema.
+
+Direct launches resolve relative archive paths beside the executable. The
+packaged Windows launchers resolve them beside the launchers and default to
+`data/searchcord.db`.
+
+The viewer can read standard v9 and v10 archives and packed v101 snapshots. Use
+a standard archive for collection. Export snapshots to a new destination.
+
+## Archive recovery
+
+1. Stop the legacy Python app before opening its archive with the native collector.
+2. Back up the archive and its media along with the external credential vault and
+   any associated key. A Windows DPAPI vault requires the Windows user who created it.
+3. To roll back a schema upgrade, restore the archive and vault copies before
+   opening them with the previous app.
+
+An upgrade can create an additional recovery backup beside the database. Keep
+older archives and backups private because they can contain saved credentials.
+
+Recovered jobs stay paused until you resume them with the original account.
+Check interrupted invite joins in Discord before retrying. Run one collector per
+archive.
+
+The applications bind to loopback by default and have no built-in login. A
+hosted viewer needs access control and HTTPS provided by its host.
+
+[Project README](https://github.com/k0shir0/searchcord#readme)

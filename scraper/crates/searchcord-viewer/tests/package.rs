@@ -55,7 +55,7 @@ fn standalone_folder_is_fresh_has_only_approved_files_and_runs_without_python() 
     let mut expected = vec![
         format!("searchcord-search{}", std::env::consts::EXE_SUFFIX),
         "LICENSE".into(),
-        "README.txt".into(),
+        "README.md".into(),
         "THIRD_PARTY_NOTICES.md".into(),
         "Dockerfile".into(),
         ".dockerignore".into(),

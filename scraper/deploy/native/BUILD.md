@@ -11,5 +11,5 @@ pwsh -File scraper/deploy/native/package.ps1
 The package appears in `dist`. On Windows, `Start Searchcord.bat` and
 `Start Searchcord Search.bat` at the repository root find the build under
 `target/release`.
-See the [operating guide](README.txt) for direct launch, archive location and
+See the [operating guide](README.md) for direct launch, archive location and
 migration instructions.

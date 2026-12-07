@@ -34,7 +34,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $BinaryDirectory "$binary$suffix") -Destination $program
     }
     Copy-Item -LiteralPath "$source/LICENSE", "$PSScriptRoot/../search/THIRD_PARTY_NOTICES.md" -Destination $program
-    Copy-Item -LiteralPath "$PSScriptRoot/README.txt" -Destination $staging
+    Copy-Item -LiteralPath "$PSScriptRoot/README.md" -Destination $staging
     if ($IsWindows) {
         Copy-Item -LiteralPath "$PSScriptRoot/update.ps1" -Destination $program
         Copy-Item -LiteralPath "$PSScriptRoot/Update Searchcord.bat" -Destination $staging
