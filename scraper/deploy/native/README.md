@@ -37,7 +37,6 @@ Download the archive for your system from [GitHub Releases](https://github.com/k
 | Configure the host and port | ✅ | ✅ | ✅ |
 | Open the browser when the collector is ready | ✅ | ✅ | ✅ |
 | Start the collector with `--no-browser` | ✅ | ✅ | ✅ |
-| Local OpenAPI documentation | ✅ | ✅ | ✅ |
 | Legacy archive migration and recovery backups | ✅ | ✅ | ✅ |
 | Included `.bat` launchers | ✅ | ❌ | ❌ |
 | Included GitHub Releases updater | ✅ | ❌ | ❌ |
@@ -80,8 +79,7 @@ The collector defaults to <http://127.0.0.1:8000> and the viewer to
 <http://127.0.0.1:8001>. Pass `--host` or `--port` to change the binding. Use
 `--no-browser` to start the collector without opening a browser tab.
 
-Use the same host and port for the collector UI and API. The collector’s
-`/docs` page links to the local OpenAPI schema.
+Use the same host and port for the collector UI and API.
 
 Direct launches resolve relative archive paths beside the executable. The
 packaged Windows launchers resolve them beside the launchers and default to

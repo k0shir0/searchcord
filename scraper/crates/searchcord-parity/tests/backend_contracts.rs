@@ -802,26 +802,6 @@ fn stalled_scrape_subscriptions_are_bounded_and_snapshot_copies_do_not_mutate_jo
 // framework routes and routers included by FastAPI. Keep the ledger in sync.
 const ROUTE_OWNERS: &[(&str, &str, &str)] = &[
     (
-        "GET,HEAD",
-        "/openapi.json",
-        "framework_validation_documentation_health_and_startup_shutdown_are_owned",
-    ),
-    (
-        "GET,HEAD",
-        "/docs",
-        "framework_validation_documentation_health_and_startup_shutdown_are_owned",
-    ),
-    (
-        "GET,HEAD",
-        "/docs/oauth2-redirect",
-        "framework_validation_documentation_health_and_startup_shutdown_are_owned",
-    ),
-    (
-        "GET,HEAD",
-        "/redoc",
-        "framework_validation_documentation_health_and_startup_shutdown_are_owned",
-    ),
-    (
         "GET",
         "/api/health",
         "framework_validation_documentation_health_and_startup_shutdown_are_owned",
@@ -1217,15 +1197,10 @@ fn framework_validation_documentation_health_and_startup_shutdown_are_owned() {
         post(&mut h, "/api/scrape/start", json!({"channels":[]}))["status"],
         422
     );
-    for path in [
-        "/docs",
-        "/redoc",
-        "/openapi.json",
-        "/docs/oauth2-redirect",
-        "/",
-    ] {
-        assert_eq!(get(&mut h, path)["status"], 200, "{path}");
+    for path in ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"] {
+        assert_eq!(get(&mut h, path)["status"], 404, "{path}");
     }
+    assert_eq!(get(&mut h, "/")["status"], 200);
     assert_eq!(post(&mut h, "/api/stats", Value::Null)["status"], 405);
     assert_eq!(get(&mut h, "/api/stats/")["status"], 404);
     assert_eq!(get(&mut h, "/api/health")["status"], 200);
