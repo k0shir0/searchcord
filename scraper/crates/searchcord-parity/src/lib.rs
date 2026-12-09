@@ -18,6 +18,19 @@ use tempfile::TempDir;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+/// Native scripts always use UTF-8; the Python oracle uses host JavaScript MIME aliases.
+pub fn assert_javascript_content_type(path: &str, native: &str, reference: &str) {
+    assert_eq!(native, "text/javascript; charset=utf-8", "{path}");
+    let essence = reference.split(';').next().unwrap_or_default().trim();
+    assert!(
+        matches!(
+            essence,
+            "text/javascript" | "application/javascript" | "application/x-javascript"
+        ),
+        "{path}: unexpected Python JavaScript MIME type {reference}"
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     Python,

@@ -345,25 +345,10 @@ fn validation_initial_state_methods_docs_and_unchanged_assets_match_python() {
             let native_type = &actual["headers"]["content-type"];
             let reference_type = &expected["headers"]["content-type"];
             if path.ends_with(".js") && actual["status"] == 200 {
-                // The Python reference may use the platform's JavaScript MIME alias.
-                assert_eq!(
-                    native_type, "text/javascript; charset=utf-8",
-                    "{method} {path}"
-                );
-                let reference_essence = reference_type
-                    .as_str()
-                    .and_then(|mime| mime.split(';').next())
-                    .map(str::trim);
-                assert!(
-                    matches!(
-                        reference_essence,
-                        Some(
-                            "text/javascript"
-                                | "application/javascript"
-                                | "application/x-javascript"
-                        )
-                    ),
-                    "{method} {path}: unexpected Python MIME type {reference_type}"
+                searchcord_parity::assert_javascript_content_type(
+                    path,
+                    native_type.as_str().unwrap(),
+                    reference_type.as_str().unwrap(),
                 );
             } else {
                 assert_eq!(native_type, reference_type, "{method} {path}");
