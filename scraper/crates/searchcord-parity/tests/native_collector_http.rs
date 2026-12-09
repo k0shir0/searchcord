@@ -342,10 +342,17 @@ fn validation_initial_state_methods_docs_and_unchanged_assets_match_python() {
                 (expected["status"].clone(), normal(expected["body"].clone())),
                 "{method} {path}"
             );
-            assert_eq!(
-                actual["headers"]["content-type"], expected["headers"]["content-type"],
-                "{method} {path}"
-            );
+            let native_type = &actual["headers"]["content-type"];
+            let reference_type = &expected["headers"]["content-type"];
+            if path.ends_with(".js") && actual["status"] == 200 {
+                searchcord_parity::assert_javascript_content_type(
+                    path,
+                    native_type.as_str().unwrap(),
+                    reference_type.as_str().unwrap(),
+                );
+            } else {
+                assert_eq!(native_type, reference_type, "{method} {path}");
+            }
         }
         let health = request(&http, "GET", "/api/health", Value::Null).await;
         assert_eq!(health["body"], "searchcord-ready");

@@ -320,44 +320,74 @@ async fn account_errors_and_captchas_block_without_processing_later_items() {
 }
 
 #[tokio::test]
-async fn interrupted_join_recovers_paused_binds_account_and_never_replays_uncertain() {
+async fn removing_results_is_local_and_does_not_shift_the_running_queue() {
     let mut held = guild("Held");
     held.hold = true;
-    let (_dir, path, service, fixture, server) =
-        setup(vec![held, guild("Pending"), reply(204, json!({}))]).await;
+    let (_dir, path, service, fixture, server) = setup(vec![
+        guild("First"),
+        reply(204, json!({})),
+        reply(404, json!({})),
+        held,
+    ])
+    .await;
     let started = service
-        .start(
-            "Interrupted Pending",
-            Some("account".into()),
-            "original".into(),
-        )
+        .start("First Missing Held", None, "fixture".into())
         .await
         .unwrap();
     let id = started["job"]["id"].as_str().unwrap();
-    fixture.entered.notified().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.requests.lock().unwrap().len() < 4 {
+            fixture.entered.notified().await;
+        }
+    })
+    .await
+    .unwrap();
+    let before = fixture.requests.lock().unwrap().len();
+    let result = service.dismiss_result(id, "First").await.unwrap();
+    assert_eq!(result["job"]["items"][0]["code"], "Missing");
+    let result = service.dismiss_result(id, "Missing").await.unwrap();
+    assert_eq!(result["job"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(result["job"]["items"][0]["code"], "Held");
+    assert_eq!(service.dismiss_result(id, "First").await.unwrap(), result);
     http(
-        service
-            .start("other", None, "other".into())
-            .await
-            .unwrap_err(),
+        service.dismiss_result(id, "Held").await.unwrap_err(),
         409,
-        "An invite queue is already running.",
+        "Only completed invite results can be removed.",
     );
+    assert_eq!(fixture.requests.lock().unwrap().len(), before);
+    service.stop(id).await.unwrap();
+    let raw: String = Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT state_json FROM collection_jobs WHERE id='invite-queue'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!raw.contains("First"));
+    assert!(!raw.contains("Missing"));
+    assert!(!raw.contains("Held"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn restart_clears_legacy_invites_without_network_but_keeps_cooldown() {
+    let (_dir, path, service, fixture, server) = setup(vec![reply(404, json!({}))]).await;
     service.shutdown(true).await.unwrap();
-    assert_eq!(
-        service.status().await["job"]["items"][0]["status"],
-        "uncertain"
+    seed(
+        &path,
+        &fixture.clock,
+        json!({"id":"saved","running":true,"paused":false,"status":"running","credential_id":"original","message":"Checking","items":[{"code":"A","status":"joining","message":"Checking"},{"code":"B","status":"waiting","message":"Waiting"}]}),
     );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(handler).with_state(fixture.clone());
+    let reopened_server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
     let gate = Gate::open(path.clone(), fixture.clock.clone())
         .await
         .unwrap();
-    // Reuse the same bound listener origin reconstructed from an explicit fixture field.
-    let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", unused.local_addr().unwrap());
-    let app = Router::new().fallback(handler).with_state(fixture.clone());
-    let resumed_server = tokio::spawn(async move {
-        axum::serve(unused, app).await.unwrap();
-    });
     let restored = Invites::open(
         path.clone(),
         Discord::for_loopback(gate, &origin).unwrap(),
@@ -365,71 +395,29 @@ async fn interrupted_join_recovers_paused_binds_account_and_never_replays_uncert
     )
     .await
     .unwrap();
-    assert_eq!(restored.status().await["job"]["paused"], true);
-    http(
-        restored
-            .resume(id, Some("different".into()), "other".into())
-            .await
-            .unwrap_err(),
-        409,
-        "Select the account used to start this queue before resuming.",
-    );
-    restored
-        .resume(id, Some("account".into()), "original".into())
-        .await
+    assert!(restored.status().await["job"].is_null());
+    let saved: String = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT state_json FROM collection_jobs WHERE id='invite-queue'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
-    restored.barrier().await.unwrap();
-    let state = restored.status().await;
-    assert_eq!(state["job"]["items"][0]["status"], "uncertain");
-    assert_eq!(state["job"]["items"][1]["status"], "joined");
-    assert_eq!(
-        fixture
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|r| r["path"] == "/api/v10/invites/Interrupted")
-            .count(),
-        1
-    );
-    http(
-        restored.stop("absent").await.unwrap_err(),
-        404,
-        "Invite queue not found.",
-    );
-    assert_eq!(restored.stop(id).await.unwrap()["job"]["status"], "stopped");
-    server.abort();
-    resumed_server.abort();
-}
-
-#[tokio::test]
-async fn raw_python_checkpoint_joining_state_recovers_without_network() {
-    let (_dir, path, service, fixture, server) = setup(vec![]).await;
-    seed(
-        &path,
-        &fixture.clock,
-        json!({"id":"saved","running":true,"paused":false,"status":"running","credential_id":"original","message":"Checking","items":[{"code":"A","status":"joining","message":"Checking"},{"code":"B","status":"waiting","message":"Waiting"}]}),
-    );
-    service.shutdown(true).await.unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let gate = Gate::open(path.clone(), fixture.clock.clone())
-        .await
-        .unwrap();
-    let restored = Invites::open(
-        path,
-        Discord::for_loopback(gate, &origin).unwrap(),
-        Arc::new(fixture.clock.clone()),
-    )
-    .await
-    .unwrap();
-    let state = restored.status().await;
-    assert_eq!(state["job"]["items"][0]["status"], "uncertain");
-    assert_eq!(state["job"]["items"][1]["status"], "waiting");
-    assert_eq!(state["job"]["wait_seconds"], 30);
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert!(saved.get("job").is_none());
+    assert_eq!(saved["next_attempt_at"], json!(fixture.clock.wall() + 30.0));
     assert!(fixture.requests.lock().unwrap().is_empty());
+    let earliest = fixture.clock.now() + 30.0;
+    restored.start("New", None, "fixture".into()).await.unwrap();
+    restored.barrier().await.unwrap();
+    let requests = fixture.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["path"], "/api/v10/invites/New");
+    assert!(requests[0]["at"].as_f64().unwrap() >= earliest - 0.001);
     restored.shutdown(false).await.unwrap();
     server.abort();
+    reopened_server.abort();
 }
 
 #[tokio::test]
@@ -473,8 +461,8 @@ async fn cancelled_start_caller_cannot_abandon_accepted_checkpoint_or_shutdown_j
         )
         .unwrap();
     let saved: Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(saved["job"]["paused"], true);
-    assert_eq!(saved["job"]["running"], true);
+    assert!(saved.get("job").is_none());
+    assert!(saved["next_attempt_at"].is_number());
     assert!(!raw.contains("synthetic-token"));
     server.abort();
 }

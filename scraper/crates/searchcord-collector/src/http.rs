@@ -711,7 +711,7 @@ fn api_method(path: &str) -> Option<&'static str> {
                 .iter()
                 .any(|s| one(path, "/api/profiles/", &format!("/{s}")).is_some())
             || one(path, "/api/messages/", "/refresh").is_some()
-            || ["stop", "resume"]
+            || ["stop", "resume", "dismiss"]
                 .iter()
                 .any(|s| one(path, "/api/invites/", &format!("/{s}")).is_some()) =>
         {
@@ -1168,6 +1168,14 @@ async fn api<C: Clock>(
         _ if one(path, "/api/dm-clear/", "/stop").is_some() => {
             app.dm
                 .stop(one(path, "/api/dm-clear/", "/stop").unwrap())
+                .await?
+        }
+        _ if one(path, "/api/invites/", "/dismiss").is_some() => {
+            let mut m = body(request).await?;
+            let code = m.string("code", true).unwrap_or_default();
+            m.finish()?;
+            app.invites
+                .dismiss_result(one(path, "/api/invites/", "/dismiss").unwrap(), &code)
                 .await?
         }
         _ if one(path, "/api/invites/", "/stop").is_some() => {

@@ -4,6 +4,8 @@
 let inviteJob = null;
 let invitePoll = null;
 let inviteJoined = 0;
+let inviteVersion = 0;
+let inviteDismissing = false;
 let indexingGuild = null;
 let profileIndexResult = null;
 
@@ -94,6 +96,7 @@ async function scanGuild(guild) {
 async function startInvites(event) {
   event.preventDefault();
   if (inviteJob?.running || $('startInvites').disabled) return;
+  ++inviteVersion;
   $('startInvites').disabled = true;
   $('inviteInput').removeAttribute('aria-invalid');
   $('inviteStatus').textContent = 'Starting invite queue…';
@@ -117,11 +120,14 @@ function scheduleInvitePoll() {
 }
 
 async function refreshInvites() {
+  const version = inviteVersion;
   try {
     const {job} = await api('/api/invites/status');
+    if (version !== inviteVersion) return;
     renderInvites(job);
     if (job?.running) scheduleInvitePoll();
   } catch (error) {
+    if (version !== inviteVersion) return;
     if (inviteJob?.running) {
       $('inviteStatus').textContent = `Could not refresh progress: ${error.message}. Reconnecting; the server keeps the invite queue.`;
       scheduleInvitePoll();
@@ -136,16 +142,28 @@ function renderInvites(job) {
   $('stopInvites').hidden = !job?.running;
   $('stopInvites').disabled = false;
   $('resumeInvites').hidden = !job?.paused;
-  $('inviteResults').hidden = !job;
-  if (!job) return;
+  const list = $('inviteResults');
+  list.replaceChildren();
+  list.hidden = !job?.items.length;
+  if (!job || (!job.items.length && !job.running)) {
+    $('inviteStatus').textContent = '';
+    inviteJoined = 0;
+    return;
+  }
   const joined = job.items.filter(item => item.status === 'joined').length;
   const wait = job.running && job.wait_seconds ? ` Next attempt in ${job.wait_seconds}s.` : '';
   $('inviteStatus').textContent = `${joined}/${job.items.length} joined. ${job.message}${wait}`;
-  const list = $('inviteResults');
-  list.replaceChildren();
   job.items.forEach(item => {
     const row = ce('li', 'invite-result');
-    const name = ce('span'); name.textContent = item.guild_name ? `${item.guild_name} · ${item.code}` : item.code;
+    const removable = item.status === 'joined' || item.status === 'failed';
+    const name = ce(removable ? 'button' : 'span', 'invite-name');
+    name.textContent = item.guild_name ? `${item.guild_name} · ${item.code}` : item.code;
+    if (removable) {
+      name.type = 'button';
+      name.title = 'Remove from invite results';
+      name.setAttribute('aria-label', `Remove ${name.textContent} from invite results`);
+      name.addEventListener('click', () => dismissInviteResult(job.id, item, name));
+    }
     const detail = ce('span', 'invite-detail'); detail.textContent = item.message;
     const status = ce('strong'); status.textContent = item.status;
     row.append(name, detail, status); list.appendChild(row);
@@ -153,8 +171,33 @@ function renderInvites(job) {
   if (joined > inviteJoined) { inviteJoined = joined; loadGuilds(); }
 }
 
+async function dismissInviteResult(id, item, button) {
+  if (inviteJob?.id !== id || inviteDismissing) return;
+  inviteDismissing = true;
+  // Invalidate any poll already in flight.
+  const version = ++inviteVersion;
+  clearTimeout(invitePoll);
+  button.disabled = true;
+  try {
+    const {job} = await api(`/api/invites/${encodeURIComponent(id)}/dismiss`, {
+      method: 'POST',
+      body: {code: item.code},
+    });
+    if (inviteVersion !== version || inviteJob?.id !== id) return;
+    if (item.status === 'joined') inviteJoined = Math.max(0, inviteJoined - 1);
+    renderInvites(job);
+  } catch (error) {
+    if (inviteJob?.id === id) $('inviteStatus').textContent = `Could not remove result: ${error.message}`;
+  } finally {
+    inviteDismissing = false;
+    button.disabled = false;
+    if (inviteJob?.running) scheduleInvitePoll();
+  }
+}
+
 async function stopInvites() {
   if (!inviteJob?.running) return;
+  ++inviteVersion;
   $('stopInvites').disabled = true;
   try {
     const {job} = await api(`/api/invites/${encodeURIComponent(inviteJob.id)}/stop`, {method: 'POST'});
