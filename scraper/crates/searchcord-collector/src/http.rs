@@ -701,7 +701,7 @@ fn api_method(path: &str) -> Option<&'static str> {
         {
             "GET"
         }
-        _ if ["pause", "resume", "stop"]
+        _ if ["append", "pause", "resume", "stop"]
             .iter()
             .any(|s| one(path, "/api/scrape/", &format!("/{s}")).is_some())
             || one(path, "/api/dm-clear/", "/stop").is_some()
@@ -1169,6 +1169,21 @@ async fn api<C: Clock>(
                     one(path, "/api/invites/", "/resume").unwrap(),
                     Some(id),
                     token,
+                )
+                .await?
+        }
+        _ if one(path, "/api/scrape/", "/append").is_some() => {
+            let mut m = body(request).await?;
+            let channels = m.list("channels", true);
+            m.finish()?;
+            let _admission = app.boundaries.admission.lock().await;
+            app.available()?;
+            let (account, _) = app.selected().await?;
+            app.scrapes
+                .append(
+                    one(path, "/api/scrape/", "/append").unwrap(),
+                    &account,
+                    channels,
                 )
                 .await?
         }

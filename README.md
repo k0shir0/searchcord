@@ -50,6 +50,8 @@ Profiles start loading archived server activity as soon as you open them. The co
 
 You can pause a scrape and resume from the last saved page. After restarting
 Searchcord, select the original saved account to resume a paused job.
+**Scan & scrape** adds newly found channels to the end of the current scrape
+for the same account. A paused scrape stays paused.
 Enable **Fetch extended profiles** in the collection queue to save each user's
 extended profile before fetching the next message page.
 Enable the **Fast scrape** bolt in the collection queue before starting a job to

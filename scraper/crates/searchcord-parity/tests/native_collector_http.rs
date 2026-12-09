@@ -7,9 +7,11 @@ use axum::{
 };
 use searchcord_collector::{
     PageContext, Result, Store,
+    credentials::{Paths, Vault},
     discord::Discord,
     http::{App, router},
     pacing::{Clock, Gate},
+    scrapes::save_job,
     writer::Writer,
 };
 use searchcord_parity::{Backend, Harness, parse_events};
@@ -417,6 +419,44 @@ fn search_statistics_profiles_archives_and_streaming_export_match_python() {
             actual["headers"]["content-disposition"],
             expected["headers"]["content-disposition"]
         );
+        app.shutdown().await.unwrap();
+        app.writer.shutdown().await.unwrap();
+        server.abort();
+    });
+}
+
+#[test]
+fn append_endpoint_updates_the_recovered_active_queue() {
+    runtime().block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data").join("synthetic.db");
+        let credentials = directory.path().join("credentials");
+        let paths = Paths::new(&path, &credentials.join("native.vault"), &credentials.join("native.key")).unwrap();
+        Vault::platform(paths).save(&json!([{"id":"fixture","token":"synthetic-account","label":"Fixture"}]), &json!("fixture")).unwrap();
+        let writer = Writer::open(path.clone()).await.unwrap();
+        writer.write(|store| {
+            save_job(store.connection(), "fixture-job", "scrape", &json!({
+                "running":true,"credential_id":"fixture","channels":[{"id":"20","name":"first"}],
+                "index":1,"rows":[{"type":"progress","messages":7}],"total_messages":7,"next_index":0,
+            }))?;
+            Ok(Value::Null)
+        }).await.unwrap();
+        writer.shutdown().await.unwrap();
+
+        let (app, fixture, server) = application(path, vec![]).await;
+        let http = router(app.clone());
+        let response = request(&http, "POST", "/api/scrape/fixture-job/append", json!({
+            "channels":[{"id":"20","name":"duplicate"},{"id":"21","name":"second"}],
+        })).await;
+        assert_eq!(response["status"], 200);
+        assert_eq!(response["body"]["channels"][0]["name"], "first");
+        assert_eq!(response["body"]["channels"][1]["id"], "21");
+        let active = request(&http, "GET", "/api/scrape/active", Value::Null).await;
+        let state = &active["body"][0];
+        assert_eq!(state["channels"], response["body"]["channels"]);
+        assert_eq!(state["rows"], json!([{"type":"progress","messages":7},{}]));
+        assert_eq!(state["paused"], true);
+        assert!(fixture.requests.lock().unwrap().is_empty());
         app.shutdown().await.unwrap();
         app.writer.shutdown().await.unwrap();
         server.abort();

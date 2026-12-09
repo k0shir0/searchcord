@@ -305,6 +305,165 @@ async fn seed_old(f: &Fixture) {
 }
 
 #[tokio::test]
+async fn active_queue_appends_in_order_without_restarting_or_resuming_the_worker() {
+    let f = Fixture::new().await;
+    let block = Arc::new(HttpBlock::default());
+    f.replies([Reply {
+        body: json!((101..=200).rev().map(message).collect::<Vec<_>>()),
+        block: Some(block.clone()),
+    }]);
+    let id = f
+        .start(101, false, json!([channel("20"), channel("21")]))
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), block.entered.notified())
+        .await
+        .unwrap();
+    let (_, mut events) = f.owner.subscribe(&id).await.unwrap();
+    let initial = f.saved(&id);
+
+    let added = f
+        .owner
+        .append(
+            &id,
+            "account",
+            json!([channel("21"), channel("40"), channel("40")]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        added["channels"],
+        json!([channel("20"), channel("21"), channel("40")])
+    );
+    assert_eq!(f.saved(&id)["channels"], added["channels"]);
+    assert_eq!(f.saved(&id)["channel_state"], initial["channel_state"]);
+    assert_eq!(f.saved(&id)["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(events.try_recv().unwrap()["type"], "channels_appended");
+    assert_eq!(f.requests().len(), 1);
+    let conflict = f
+        .owner
+        .start(
+            json!([channel("40")]),
+            0,
+            false,
+            "account".into(),
+            "synthetic-token".into(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.downcast_ref::<HttpError>().unwrap().status, 409);
+
+    f.owner.pause(&id).await.unwrap();
+    block.release.notify_one();
+    f.until(&f.owner, &id, "paused", json!(true)).await;
+    let paused = f.saved(&id);
+    assert_eq!(paused["total_messages"], 100);
+    assert_eq!(
+        f.owner
+            .append(&id, "other", json!([channel("41")]))
+            .await
+            .unwrap()["channels"],
+        Value::Null
+    );
+    let added = f
+        .owner
+        .append(&id, "account", json!([channel("40"), channel("41")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        added["channels"],
+        json!([channel("20"), channel("21"), channel("40"), channel("41")])
+    );
+    assert_eq!(f.saved(&id)["paused"], true);
+    assert_eq!(f.saved(&id)["channel_state"], paused["channel_state"]);
+    assert_eq!(f.requests().len(), 1);
+    assert_eq!(f.owner.active().await.len(), 1);
+
+    f.replies([Reply::json(json!([message(100)]))]);
+    f.owner
+        .resume(&id, "account", "synthetic-token".into())
+        .await
+        .unwrap();
+    let done = f.until(&f.owner, &id, "running", json!(false)).await;
+    assert_eq!(done["completed"], 4);
+    assert_eq!(done["total_messages"], 101);
+    let requests = f.requests();
+    assert_eq!(requests[1].query, format!("limit=1&before={}", BASE + 101));
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "/api/v10/channels/20/messages",
+            "/api/v10/channels/20/messages",
+            "/api/v10/channels/21/messages",
+            "/api/v10/channels/40/messages",
+            "/api/v10/channels/41/messages",
+        ]
+    );
+    assert_eq!(
+        f.owner
+            .append(&id, "account", json!([channel("42")]))
+            .await
+            .unwrap()["channels"],
+        Value::Null
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn failed_append_keeps_the_active_checkpoint_and_can_be_retried() {
+    let f = Fixture::new().await;
+    seed_old(&f).await;
+    let owner = f.reopen().await;
+    let (_, mut events) = owner.subscribe("old-scrape").await.unwrap();
+    let checkpoint = f.saved("old-scrape");
+    f.writer.write(|store| {
+        store.connection().execute_batch("CREATE TEMP TRIGGER fail_append BEFORE UPDATE ON collection_jobs WHEN json_array_length(NEW.state_json, '$.channels') > 1 BEGIN SELECT RAISE(ABORT, 'synthetic append failure'); END;")?;
+        Ok(Value::Null)
+    }).await.unwrap();
+    let append = json!([channel("21")]);
+    assert!(
+        owner
+            .append("old-scrape", "account", append.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(f.saved("old-scrape"), checkpoint);
+    assert_eq!(
+        owner.snapshot("old-scrape").await.unwrap()["channels"],
+        checkpoint["channels"]
+    );
+    assert!(events.try_recv().is_err());
+    f.writer
+        .write(|store| {
+            store
+                .connection()
+                .execute_batch("DROP TRIGGER fail_append;")?;
+            Ok(Value::Null)
+        })
+        .await
+        .unwrap();
+    let accepted = owner
+        .append("old-scrape", "account", append.clone())
+        .await
+        .unwrap();
+    assert_eq!(accepted["channels"], json!([channel("20"), channel("21")]));
+    assert_eq!(events.try_recv().unwrap()["type"], "channels_appended");
+    assert_eq!(
+        owner.append("old-scrape", "account", append).await.unwrap(),
+        accepted
+    );
+    assert!(events.try_recv().is_err());
+    let reopened = f.reopen().await;
+    let snapshot = reopened.snapshot("old-scrape").await.unwrap();
+    assert_eq!(snapshot["channels"], accepted["channels"]);
+    assert_eq!(snapshot["paused"], true);
+    assert!(f.requests().is_empty());
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn checkpoint_busy_failure_rolls_back_page_cursor_and_projection_then_retries_same_page() {
     let f = Fixture::new().await;
     let mut gate = f.checkpoint_gate(Point::Progress, 1).await;

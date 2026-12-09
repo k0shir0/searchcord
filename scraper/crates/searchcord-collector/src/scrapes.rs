@@ -139,6 +139,7 @@ struct Job {
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     commands: Mutex<()>,
     on_break: AtomicBool,
+    queue_drained: AtomicBool,
 }
 struct Inner<C: Clock> {
     path: PathBuf,
@@ -201,6 +202,7 @@ impl<C: Clock> Scrapes<C> {
             task: Mutex::new(None),
             commands: Mutex::new(()),
             on_break: AtomicBool::new(false),
+            queue_drained: AtomicBool::new(false),
         })
     }
     async fn get(&self, id: &str) -> Result<Arc<Job>> {
@@ -300,18 +302,11 @@ impl<C: Clock> Scrapes<C> {
         Ok((snapshot, events))
     }
     async fn transition(&self, job: Arc<Job>, event: Option<Value>, changes: Value) -> Result<()> {
-        let writer = self.0.writer.clone();
+        let owner = self.clone();
         tokio::spawn(async move {
             let mut state = job.state.lock().await;
             let next = project(&state, event.as_ref(), &changes);
-            let saved = next.clone();
-            let id = job.id.clone();
-            writer
-                .write(move |store| {
-                    save_job(store.connection(), &id, "scrape", &saved)?;
-                    Ok(Value::Null)
-                })
-                .await?;
+            owner.save_state(&job.id, next.clone()).await?;
             *state = next;
             if let Some(event) = event {
                 *job.notice.lock().unwrap() = None;
@@ -320,6 +315,17 @@ impl<C: Clock> Scrapes<C> {
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
         .await?
+    }
+    async fn save_state(&self, id: &str, state: Value) -> Result<()> {
+        let id = id.to_owned();
+        self.0
+            .writer
+            .write(move |store| {
+                save_job(store.connection(), &id, "scrape", &state)?;
+                Ok(Value::Null)
+            })
+            .await?;
+        Ok(())
     }
     fn report(job: &Job, event: Value) {
         *job.notice.lock().unwrap() = Some(event.clone());
@@ -456,6 +462,82 @@ impl<C: Clock> Scrapes<C> {
         *job.task.lock().await = Some(tokio::spawn(async move {
             owner.run(running, token).await;
         }));
+    }
+    pub async fn append(&self, id: &str, credential_id: &str, channels: Value) -> Result<Value> {
+        let additions = validate_channels(&channels)?;
+        let owner = self.clone();
+        let id = id.to_owned();
+        let credential_id = credential_id.to_owned();
+        tokio::spawn(async move { owner.append_inner(&id, &credential_id, additions).await })
+            .await?
+    }
+    async fn append_inner(
+        &self,
+        id: &str,
+        credential_id: &str,
+        additions: Vec<Value>,
+    ) -> Result<Value> {
+        // Serialize with other appends and starts so a channel cannot be assigned to two jobs.
+        let jobs = self.0.jobs.lock().await;
+        let Some(job) = jobs.iter().find(|job| job.id == id) else {
+            return Ok(json!({"channels":null}));
+        };
+        let mut state = job.state.lock().await;
+        if state["running"] != true
+            || state["credential_id"] != credential_id
+            || job.control.is_stopped()
+            || self.0.closing.load(Ordering::Acquire)
+            || job.queue_drained.load(Ordering::Acquire)
+        {
+            return Ok(json!({"channels":null}));
+        }
+
+        let channels = state["channels"].as_array().unwrap();
+        let existing: HashSet<_> = channels
+            .iter()
+            .map(|channel| channel["id"].as_str().unwrap())
+            .collect();
+        let additions: Vec<_> = additions
+            .into_iter()
+            .filter(|channel| !existing.contains(channel["id"].as_str().unwrap()))
+            .collect();
+        if additions.is_empty() {
+            return Ok(json!({"channels":channels}));
+        }
+
+        let new_ids: HashSet<_> = additions
+            .iter()
+            .map(|channel| channel["id"].as_str().unwrap())
+            .collect();
+        for other in jobs.iter().filter(|other| other.id != id) {
+            let other_state = other.state.lock().await;
+            if other_state["running"] == true
+                && other_state["channels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|channel| {
+                        channel["id"]
+                            .as_str()
+                            .is_some_and(|id| new_ids.contains(id))
+                    })
+            {
+                return Err(http_error(409, "A selected channel is still being scraped"));
+            }
+        }
+
+        let mut next = state.clone();
+        next["rows"]
+            .as_array_mut()
+            .unwrap()
+            .extend((0..additions.len()).map(|_| json!({})));
+        next["channels"].as_array_mut().unwrap().extend(additions);
+        self.save_state(id, next.clone()).await?;
+        *state = next;
+        let _ = job
+            .events
+            .send(json!({"type":"channels_appended","channels":state["channels"]}));
+        Ok(json!({"channels":state["channels"]}))
     }
     pub async fn pause(&self, id: &str) -> Result<Value> {
         let owner = self.clone();
@@ -917,14 +999,7 @@ impl<C: Clock> Scrapes<C> {
         } else {
             token
         };
-        let result:Result<Value>=async {
-            let channels=job.state.lock().await["channels"].as_array().unwrap().clone();let first=job.state.lock().await["next_index"].as_u64().unwrap_or(0)as usize;
-            for(index,channel)in channels.iter().enumerate().skip(first){self.checkpoint(job.clone()).await?;let messages=job.state.lock().await["channel_state"]["messages"].as_u64().unwrap_or(0);self.transition(job.clone(),Some(json!({"type":"channel_start","channel":channel["name"],"guild":channel["guild_name"],"index":index+1,"total":channels.len(),"messages":messages})),json!({})).await?;
-                if let Err(error)=self.channel(job.clone(),channel,&token).await {if job.control.is_stopped(){return Err(error);}let failed=job.state.lock().await["failed_channels"].as_u64().unwrap_or(0)+1;let message=if error.downcast_ref::<HttpError>().is_some(){error.to_string()}else{"Collection failed; see terminal".into()};eprintln!("scrape {} channel {}: {error}",job.id,channel["id"]);self.transition(job.clone(),Some(json!({"type":"channel_error","channel":channel["name"],"message":message})),json!({"failed_channels":failed})).await?;}
-                let messages=job.state.lock().await["channel_state"]["messages"].as_u64().unwrap_or(0);self.transition(job.clone(),Some(json!({"type":"channel_complete","channel":channel["name"],"messages":messages})),json!({"next_index":index+1,"channel_state":null})).await?;
-            }
-            let state=job.state.lock().await;Ok(json!({"type":"complete","total_messages":state["total_messages"],"channels":channels.len(),"failed_channels":state["failed_channels"]}))
-        }.await;
+        let result = self.run_queue(job.clone(), &token).await;
         let changes;
         let event;
         if job.suspending.load(Ordering::Acquire) {
@@ -950,6 +1025,59 @@ impl<C: Clock> Scrapes<C> {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 owner.0.jobs.lock().await.retain(|job| job.id != id);
             });
+        }
+    }
+
+    async fn run_queue(&self, job: Arc<Job>, token: &str) -> Result<Value> {
+        loop {
+            let (index, channel, total) = {
+                let state = job.state.lock().await;
+                let index = state["next_index"].as_u64().unwrap_or(0) as usize;
+                let channels = state["channels"].as_array().unwrap();
+                let Some(channel) = channels.get(index) else {
+                    // Close admission under the same lock used to append. A scan either
+                    // contributes work to this loop or can start after the terminal event.
+                    job.queue_drained.store(true, Ordering::Release);
+                    return Ok(
+                        json!({"type":"complete","total_messages":state["total_messages"],"channels":channels.len(),"failed_channels":state["failed_channels"]}),
+                    );
+                };
+                (index, channel.clone(), channels.len())
+            };
+            self.checkpoint(job.clone()).await?;
+            let messages = job.state.lock().await["channel_state"]["messages"]
+                .as_u64()
+                .unwrap_or(0);
+            self.transition(job.clone(), Some(json!({"type":"channel_start","channel":channel["name"],"guild":channel["guild_name"],"index":index+1,"total":total,"messages":messages})), json!({})).await?;
+
+            if let Err(error) = self.channel(job.clone(), &channel, token).await {
+                if job.control.is_stopped() {
+                    return Err(error);
+                }
+                let failed = job.state.lock().await["failed_channels"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    + 1;
+                let message = if error.downcast_ref::<HttpError>().is_some() {
+                    error.to_string()
+                } else {
+                    "Collection failed; see terminal".into()
+                };
+                eprintln!("scrape {} channel {}: {error}", job.id, channel["id"]);
+                self.transition(
+                    job.clone(),
+                    Some(
+                        json!({"type":"channel_error","channel":channel["name"],"message":message}),
+                    ),
+                    json!({"failed_channels":failed}),
+                )
+                .await?;
+            }
+
+            let messages = job.state.lock().await["channel_state"]["messages"]
+                .as_u64()
+                .unwrap_or(0);
+            self.transition(job.clone(), Some(json!({"type":"channel_complete","channel":channel["name"],"messages":messages})), json!({"next_index":index+1,"channel_state":null})).await?;
         }
     }
 }
