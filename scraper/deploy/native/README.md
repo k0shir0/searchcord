@@ -99,9 +99,11 @@ a standard archive for collection. Export snapshots to a new destination.
 An upgrade can create an additional recovery backup beside the database. Keep
 older archives and backups private because they can contain saved credentials.
 
-Recovered jobs stay paused until you resume them with the original account.
-Check interrupted invite joins in Discord before retrying. Run one collector per
-archive.
+Recovered scrape jobs stay paused until you resume them with the original account.
+Invite queues and results clear when the collector restarts, but the remaining
+join cooldown still applies. Select a joined or failed invite name to remove just
+that local result. Check interrupted joins in Discord before retrying. Run one
+collector per archive.
 
 The applications bind to loopback by default and have no built-in login. A
 hosted viewer needs access control and HTTPS provided by its host.

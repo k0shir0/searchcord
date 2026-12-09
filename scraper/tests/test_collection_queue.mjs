@@ -532,3 +532,44 @@ test('recovery with no job releases a scan once, while failed recovery keeps sta
   assert.equal(await failed.start(), false);
   assert.equal(starts.length, 1);
 });
+
+test('invite results can be dismissed locally and are empty after reopening', async () => {
+  const {byId, context} = buttonFixture();
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await flush();
+  const entries = [
+    {code: 'joined-code', guild_name: 'Joined guild', status: 'joined', message: 'Joined'},
+    {code: 'failed-code', status: 'failed', message: 'Unavailable'},
+    {code: 'pending-code', status: 'pending', message: 'Waiting'},
+  ];
+  const job = {id: 'fixture/job', items: entries, running: false, message: 'Stopped'};
+  const calls = [];
+  context.inviteFixture = job;
+  context.dismissFixture = async (url, options) => {
+    calls.push({url, ...options});
+    job.items = job.items.filter(item => item.code !== options.body.code);
+    return {job};
+  };
+  runInContext('api = dismissFixture; inviteJoined = 1; renderInvites(inviteFixture);', context);
+  const rows = byId('inviteResults');
+  const name = i => rows.children[i].children[0];
+  assert.match(name(0).getAttribute('aria-label'), /Remove Joined guild/);
+  assert.match(name(1).getAttribute('aria-label'), /Remove failed-code/);
+  assert.equal(name(2).getAttribute('aria-label'), null);
+  name(2).click();
+  assert.equal(calls.length, 0);
+  name(0).click();
+  await flush();
+  name(0).click();
+  await flush();
+  assert.deepEqual(calls.map(call => [call.url, call.method, call.body.code]), [
+    ['/api/invites/fixture%2Fjob/dismiss', 'POST', 'joined-code'],
+    ['/api/invites/fixture%2Fjob/dismiss', 'POST', 'failed-code'],
+  ]);
+  assert.equal(rows.children.length, 1);
+  runInContext('api = async () => ({job: null});', context);
+  await runInContext('refreshInvites();', context);
+  assert.equal(rows.children.length, 0);
+  assert.equal(rows.hidden, true);
+  assert.equal(byId('inviteStatus').textContent, '');
+});

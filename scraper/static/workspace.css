@@ -40,7 +40,10 @@
 .collection-status:empty { display: none; }
 .invite-results { list-style: none; margin: 16px 0 0; padding: 0; max-height: 220px; overflow-y: auto; }
 .invite-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 18px; border-top: 1px solid var(--rule); padding: 12px 0; font-size: 12px; overflow-wrap: anywhere; }
-.invite-result > span:first-child { flex: 1; min-width: 120px; }
+.invite-name { flex: 1; min-width: 120px; }
+button.invite-name { background: none; border: 0; color: inherit; font: inherit; padding: 0; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+button.invite-name:hover, button.invite-name:focus-visible { color: #ff7474; }
+button.invite-name:focus-visible { outline: 1px solid currentColor; outline-offset: 3px; }
 .invite-detail { flex: 2; color: var(--ink-soft); }
 .invite-result strong { color: var(--cool-accent); font-weight: 400; }
 .scan-hint { margin: 14px 0; }
