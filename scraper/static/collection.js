@@ -42,6 +42,8 @@ async function scanGuild(guild) {
     empty: 'Nothing to queue.',
     suspended: 'Queued; automatic start paused because collection was stopped, cleared or failed.',
     waiting: result.added ? 'Added to the queue; starts after the current job.' : 'Already queued in the current job.',
+    appended: 'Added to the current scrape.',
+    append_failed: `Could not add to the current scrape: ${result.error}. Your queue is kept.`,
     starting: 'Starting the collection queue.',
   };
   $('scanStatus').textContent = `${guild.name}: ${summary} ${messages[result.state]}`;

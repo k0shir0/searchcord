@@ -21,7 +21,7 @@ const S = {
   userMap:       new Map(),
 };
 
-const collectionQueue = createCollectionQueue({startBatch: executeScrape, changed: renderQueue});
+const collectionQueue = createCollectionQueue({startBatch: executeScrape, appendBatch: appendScrapeChannels, changed: renderQueue});
 
 // Chart.js instances — destroyed before re-render
 const _charts = {};
@@ -1076,6 +1076,27 @@ async function executeScrape(channels) {
   connectScrapeProgress(resp.job_id);
 }
 
+async function appendScrapeChannels(channels) {
+  const jobId = S.activeJobKind === 'scrape' && S.activeJobId;
+  if (!jobId) return false;
+  const url = `/api/scrape/${encodeURIComponent(jobId)}/append`;
+  const batchSize = 2000; // Collector limit per request.
+  for (let offset = 0; offset < channels.length; offset += batchSize) {
+    if (S.activeJobId !== jobId) return false;
+    const {channels: updated} = await api(url, {method: 'POST', body: {channels: channels.slice(offset, offset + batchSize)}});
+    if (!updated) return false;
+    if (S.activeJobId === jobId) updateScrapeChannels(updated);
+  }
+  return true;
+}
+
+function updateScrapeChannels(channels) {
+  if (channels.length <= S.scrapeRun.channels.length) return;
+  S.scrapeRun.channels = channels;
+  appendScrapeRows(channels);
+  collectionQueue.updateActive(channels);
+}
+
 let scrapeBreakTimer;
 
 function setScrapeBreakCountdown(seconds = 0) {
@@ -1100,7 +1121,6 @@ function prepareScrapeProgress(channels, limit) {
   $('queueProgress').hidden = false;
   $('queueProgressTitle').textContent = 'Starting scrape…';
   $('queueProgressSummary').textContent = limit ? `Limit: ${n(limit)} messages per channel` : 'Waiting for the first channel.';
-  $('queueProgressBar').max = channels.length;
   $('queueProgressBar').value = 0;
   $('stopQueueScrape').hidden = false;
   $('stopQueueScrape').disabled = true;
@@ -1108,30 +1128,37 @@ function prepareScrapeProgress(channels, limit) {
   $('pauseQueueScrape').disabled = true;
   $('pauseQueueScrape').textContent = 'pause scraping';
   $('dismissQueueProgress').hidden = true;
-  const rows = $('queueProgressRows'); rows.replaceChildren();
-  channels.forEach((channel, index) => {
-    const row = ce('div', 'queue-progress-row'); row.dataset.index = index;
+  $('queueProgressRows').replaceChildren();
+  appendScrapeRows(channels);
+  renderQueue();
+}
+
+function appendScrapeRows(channels) {
+  const rows = $('queueProgressRows');
+  const offset = rows.children.length;
+  $('queueProgressBar').max = channels.length;
+  channels.slice(offset).forEach((channel, index) => {
+    const row = ce('div', 'queue-progress-row'); row.dataset.index = offset + index;
     const name = ce('span'); name.textContent = `${channel.guild_name || 'Direct messages'} · #${channel.name}`;
     const count = ce('strong'); count.textContent = 'waiting';
     row.append(name, count); rows.appendChild(row);
   });
-  renderQueue();
 }
 
 async function restoreScrape() {
   try {
-    const job = await collectionQueue.recover(async () => {
+    await collectionQueue.recover(async () => {
       const jobs = await api('/api/scrape/active');
       return jobs.find(item => item.job_id === sessionStorage.getItem('searchcord.scrapeJob')) || jobs[0];
+    }, job => {
+      S.activeJobKind = 'scrape';
+      $('scrapeLimit').value = job.limit || '';
+      $('harvestProfiles').setAttribute('aria-pressed', String(job.harvest_profiles === true));
+      $('fastScrape').setAttribute('aria-pressed', String(job.fast_pacing === true));
+      prepareScrapeProgress(collectionQueue.view().active, job.limit);
+      setScrapeBreakCountdown(job.break_seconds);
+      connectScrapeProgress(job.job_id);
     });
-    if (!job) return;
-    S.activeJobKind = 'scrape';
-    $('scrapeLimit').value = job.limit || '';
-    $('harvestProfiles').setAttribute('aria-pressed', String(job.harvest_profiles === true));
-    $('fastScrape').setAttribute('aria-pressed', String(job.fast_pacing === true));
-    prepareScrapeProgress(collectionQueue.view().active, job.limit);
-    setScrapeBreakCountdown(job.break_seconds);
-    connectScrapeProgress(job.job_id);
   } catch (error) {
     $('queueProgress').hidden = false;
     $('queueProgressTitle').textContent = 'Could not reconnect to scrape';
@@ -1157,17 +1184,30 @@ function connectScrapeProgress(job_id) {
   $('stopQueueScrape').disabled = false;
   $('pauseQueueScrape').disabled = false;
 
-  const es = new EventSource(`/api/scrape/progress/${job_id}`);
-  const channels = S.scrapeRun.channels;
-  const total = channels.length;
+  function subscribe() {
+    const es = new EventSource(`/api/scrape/progress/${job_id}`);
+    es.onmessage = event => onMessage(es, event);
+    es.onerror = () => onError(es);
+  }
 
-  es.onmessage = e => {
+  function onMessage(es, e) {
     const ev = JSON.parse(e.data);
     const run = S.scrapeRun;
+    const channels = run.channels;
+    const total = channels.length;
+    if ((ev.type === 'channel_start' && (ev.index > total || ev.total > total)) ||
+        (ev.type === 'complete' && ev.channels > total)) {
+      // The replacement stream starts with the job's saved queue and progress.
+      es.close();
+      $('queueProgressSummary').textContent = 'Reconnecting to refresh scrape progress.';
+      subscribe();
+      return;
+    }
     const row = () => $('queueProgressRows').querySelector(`[data-index="${run.index}"]`);
 
     switch (ev.type) {
       case 'snapshot':
+        if (ev.channels) updateScrapeChannels(ev.channels);
         run.index = ev.index - 1;
         run.total = ev.total_messages;
         run.completed = ev.completed;
@@ -1186,6 +1226,10 @@ function connectScrapeProgress(job_id) {
           $('queueProgressTitle').textContent = 'Pausing scrape…';
           $('queueProgressSummary').textContent = 'Finishing the current request and saving its progress.';
         }
+        break;
+
+      case 'channels_appended':
+        updateScrapeChannels(ev.channels);
         break;
 
       case 'paused':
@@ -1285,9 +1329,9 @@ function connectScrapeProgress(job_id) {
         finishScrape(ev.message, 'Scrape failed', false, true);
         break;
     }
-  };
+  }
 
-  es.onerror = () => {
+  function onError(es) {
     if (es.readyState === EventSource.CONNECTING) {
       $('queueProgressSummary').textContent = 'Progress connection lost; reconnecting while the server continues scraping.';
       return;
@@ -1295,7 +1339,9 @@ function connectScrapeProgress(job_id) {
     es.close();
     finishScrape('Progress connection lost. Check the terminal before restarting the saved queue.',
       'Progress disconnected', false, true);
-  };
+  }
+
+  subscribe();
 }
 
 function finishScrape(message, title = 'Scrape finished', success = true, refreshData = success) {

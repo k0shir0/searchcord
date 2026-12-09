@@ -2,11 +2,13 @@
 
 // Browser-owned acceptance and continuation. Requests, progress and controls
 // stay in the page adapters; the server owns execution and saved scrape state.
-function createCollectionQueue({startBatch, changed}) {
+function createCollectionQueue({startBatch, appendBatch, changed}) {
   let sources = [], active = null, starting = null;
   let account = 0, suspension = 0, automatic = false;
   let recovering = true, changingAccount = false, otherJob = false;
+  let recovery = null;
   let accountChange = Promise.resolve();
+  let appending = Promise.resolve();
   const scans = new Map();
   const copy = source => Object.freeze({...source, id: String(source.id)});
   const batch = items => Object.freeze(items.map(copy));
@@ -47,17 +49,26 @@ function createCollectionQueue({startBatch, changed}) {
   function add(items) {
     const ids = new Set(sources.map(source => source.id));
     const additions = [];
-    let added = 0;
     items.forEach(source => {
       const item = copy(source);
-      if (!ids.has(item.id)) { ids.add(item.id); additions.push(item); added++; }
+      if (!ids.has(item.id)) { ids.add(item.id); additions.push(item); }
     });
-    if (added) sources = [...sources, ...additions];
-    return added;
+    if (additions.length) sources = [...sources, ...additions];
+    return additions;
   }
 
   return Object.freeze({
     view, start,
+    updateActive(items) {
+      if (!active || items.length <= active.length) return;
+      active = batch(items);
+      if (sources.length) {
+        const previous = sources;
+        sources = [...active];
+        add(previous);
+      }
+      changed();
+    },
     toggle(source) {
       if (!view().canEdit) return;
       const id = String(source.id);
@@ -123,18 +134,48 @@ function createCollectionQueue({startBatch, changed}) {
         if (ticket.account !== account) return {state: 'stale'};
         if (!channels) return {state: 'failed'};
         const available = channels.filter(channel => !channel.name.toLowerCase().includes('bot'));
-        const added = add(available.map(channel => ({
+        const additions = add(available.map(channel => ({
           id: channel.id, name: channel.name, guild_id: guild.id, guild_name: guild.name,
         })));
-        const result = {available: available.length, skipped: channels.length - available.length, added};
+        const result = {available: available.length, skipped: channels.length - available.length, added: additions.length};
+        changed();
+        if (available.length && ticket.suspension === suspension && recovery) {
+          // Show accepted channels immediately, then choose where to send them
+          // once the active job and its progress connection are known.
+          const job = await recovery.catch(() => null);
+          if (ticket.account !== account) return {state: 'stale'};
+          if (job) {
+            const recoveredIds = new Set(job.channels.map(source => String(source.id)));
+            result.added = additions.filter(source => !recoveredIds.has(source.id)).length;
+          }
+        }
+        const queue = view();
         let state;
         if (!available.length) state = 'empty';
         else if (ticket.suspension !== suspension) state = 'suspended';
         else {
-          state = view().canStart ? 'starting' : 'waiting';
-          automatic ||= added > 0 || state === 'starting';
+          state = queue.canStart ? 'starting' : 'waiting';
+          automatic ||= result.added > 0 || state === 'starting';
         }
-        changed();
+        if (state === 'waiting' && appendBatch && automatic && queue.active && queue.pending.length) {
+          const startRequest = starting;
+          const request = appending.then(async () => {
+            if (startRequest) await startRequest;
+            if (ticket.account !== account || ticket.suspension !== suspension || !active) return false;
+            const activeIds = new Set(active.map(source => source.id));
+            const pending = sources.filter(source => !activeIds.has(source.id));
+            return pending.length ? appendBatch(pending) : true;
+          });
+          appending = request.catch(() => {});
+          try {
+            if (await request) state = 'appended';
+            else if (ticket.suspension !== suspension) state = 'suspended';
+          } catch (error) {
+            state = 'append_failed';
+            result.error = error.message;
+          }
+          if (ticket.account !== account) return {state: 'stale'};
+        }
         await continueQueue();
         return {...result, state};
       } finally {
@@ -153,19 +194,27 @@ function createCollectionQueue({startBatch, changed}) {
       changed();
       return continueQueue();
     },
-    async recover(load) {
-      // A failed snapshot keeps starts blocked. Reload retries recovery.
-      const job = await load();
-      if (job) {
-        active = batch(job.channels);
-        const pending = sources;
-        sources = [...active];
-        add(pending);
+    async recover(load, attach) {
+      const request = recovery = Promise.resolve().then(load).then(job => {
+        if (job) {
+          active = batch(job.channels);
+          const pending = sources;
+          sources = [...active];
+          add(pending);
+          attach?.(job);
+        }
+        recovering = false;
+        changed();
+        return job;
+      });
+      try {
+        // A failed snapshot keeps starts blocked. Reload retries recovery.
+        const job = await request;
+        await continueQueue();
+        return job;
+      } finally {
+        if (recovery === request) recovery = null;
       }
-      recovering = false;
-      changed();
-      await continueQueue();
-      return job;
     },
     beginOtherJob() {
       if (!view().canRunOtherJob) return false;

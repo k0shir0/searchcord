@@ -1,7 +1,7 @@
 // Run from the repository root with node --test scraper/tests/test_collection_queue.mjs.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {runInNewContext} from 'node:vm';
+import {createContext, runInContext, runInNewContext} from 'node:vm';
 import test from 'node:test';
 
 const create = runInNewContext(readFileSync(new URL('../static/collection-queue.js', import.meta.url), 'utf8') + '\ncreateCollectionQueue;');
@@ -14,12 +14,194 @@ const deferred = () => {
   const promise = new Promise((yes, no) => {resolve = yes; reject = no;});
   return {promise, resolve, reject};
 };
-async function fixture() {
+
+function buttonFixture() {
+  const elements = new Map();
+  function element() {
+    const handlers = new Map(), selectors = new Map(), attrs = new Map();
+    return {
+      value: '', style: {}, dataset: {}, children: [], classList: {add() {}, toggle() {}, contains() { return false; }},
+      addEventListener(type, handler) { handlers.set(type, handler); },
+      click() { if (!this.disabled) handlers.get('click')?.(); },
+      querySelector(selector) {
+        if (selector === 'strong') return this.children[1];
+        const row = selector.match(/^\[data-index="(\d+)"\]$/);
+        if (row) return this.children.find(child => child.dataset.index === Number(row[1]));
+        if (!selectors.has(selector)) selectors.set(selector, element());
+        return selectors.get(selector);
+      },
+      querySelectorAll() { return []; },
+      setAttribute(name, value) { attrs.set(name, value); },
+      getAttribute(name) { return attrs.get(name) ?? null; },
+      after() {},
+      set innerHTML(_) { this.replaceChildren(); },
+      replaceChildren() { this.children = []; },
+      append(...nodes) { this.children.push(...nodes); },
+      appendChild(node) { this.append(node); },
+    };
+  }
+  const byId = id => {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  };
+  const initial = [source('20'), source('21')];
+  const activeResponse = deferred(), scanned = deferred(), requests = [], streams = [];
+  const context = createContext({
+    document: {body: element(), getElementById: byId, createElement: element, querySelectorAll: () => [], addEventListener() {}},
+    performance, clearTimeout, URLSearchParams, SearchPages: class {},
+    sessionStorage: {getItem() {}, setItem() {}, removeItem() {}},
+    EventSource: class {
+      constructor(url) { this.url = url; streams.push(this); }
+      send(event) { if (!this.closed) this.onmessage({data: JSON.stringify(event)}); }
+      close() { this.closed = true; }
+    },
+    async fetch(url, {method, body}) {
+      const channels = body ? JSON.parse(body).channels : undefined;
+      requests.push({url, method, channels});
+      let payload;
+      if (url === '/api/scrape/active') payload = await activeResponse.promise;
+      else if (url === '/api/invites/status') payload = {job: null};
+      else if (url === '/api/guilds/10/channels?include_threads=true') payload = await scanned.promise;
+      else if (url === '/api/scrape/active/append') payload = {channels: [...initial, ...channels]};
+      else if (url === '/api/search/filters?include_users=false') payload = {guilds: [], channels: [], total_messages: 7};
+      else throw new Error(`Unexpected request ${method} ${url}`);
+      return {ok: true, json: async () => payload};
+    },
+  });
+  for (const file of ['collection-queue.js', 'app.js', 'collection.js']) {
+    runInContext(readFileSync(new URL(`../static/${file}`, import.meta.url), 'utf8'), context);
+  }
+  const restoring = runInContext("S.guild = {id: '10', name: 'Fixture'}; renderQueue(); const restoring = restoreScrape(); initCollectionAutomation(); restoring;", context);
+  return {byId, initial, activeResponse, scanned, requests, streams, context, restoring};
+}
+
+async function checkActiveAppend({delayed, paused}) {
+  const {byId, initial, activeResponse, scanned, requests, streams, context, restoring} = buttonFixture();
+  const showActive = async () => {
+    activeResponse.resolve([{job_id: 'active', channels: initial, limit: 0, break_seconds: 0}]);
+    await restoring;
+    streams[0].send({type: 'snapshot', channels: initial, index: 1, total_messages: 7, completed: 0,
+      rows: [{type: 'progress', messages: 7}, {}], paused, break_seconds: 0});
+  };
+  if (!delayed) await showActive();
+  assert.equal(byId('scanServer').disabled, false);
+  byId('scanServer').click();
+  scanned.resolve([channel('21'), channel('40'), channel('40'), channel('41'), {id: '42', name: 'Bot log'}]);
+  if (delayed) {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(byId('queueCount').textContent, 3);
+    assert.equal(requests.filter(({method}) => method === 'POST').length, 0);
+    await showActive();
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(byId('queueCount').textContent, 4);
+  assert.deepEqual(Array.from(runInContext('collectionQueue.view().sources', context), item => item.id), ['20', '21', '40', '41']);
+  assert.deepEqual(requests.filter(({method}) => method === 'POST').map(({url, channels}) => [url, ids(channels)]),
+    [['/api/scrape/active/append', ['40', '41']]]);
+  assert.match(byId('scanStatus').textContent, /Added to the current scrape/);
+  assert.equal(byId('queueProgressRows').children.length, 4);
+  assert.equal(byId('queueProgressRows').children[0].children[1].textContent, '7 saved');
+  assert.equal(byId('pauseQueueScrape').textContent, paused ? 'resume scraping' : 'pause scraping');
+  streams[0].send({type: 'channels_appended', channels: [...initial, source('40'), source('41')]});
+  assert.equal(byId('queueProgressRows').children.length, 4);
+  if (paused) streams[0].send({type: 'resumed', break_seconds: 0});
+  streams[0].send({type: 'channel_start', index: 3, channel: 'channel-40'});
+  streams[0].send({type: 'progress', messages: 1, total_messages: 8});
+  assert.equal(byId('queueProgressRows').children[2].children[1].textContent, '1 messages');
+  assert.match(byId('queueProgressSummary').textContent, /4 queued channels/);
+  streams[0].send({type: 'complete', total_messages: 8, channels: 4, failed_channels: 0});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(byId('queueCount').textContent, 0);
+  assert.equal(requests.filter(({method}) => method === 'POST').length, 1);
+}
+
+test('Scan and Scrape immediately queues new channels in order while a scrape is active', () =>
+  checkActiveAppend({delayed: false, paused: true}));
+
+for (const paused of [false, true]) {
+  test(`Scan and Scrape appends after delayed recovery of a ${paused ? 'paused' : 'running'} scrape`, () =>
+    checkActiveAppend({delayed: true, paused}));
+}
+
+for (const terminal of [false, true]) {
+  test(`progress reconnects after a missed append before the ${terminal ? 'completion' : 'next channel'} event`, async () => {
+    const {byId, initial, activeResponse, requests, streams, restoring} = buttonFixture();
+    activeResponse.resolve([{job_id: 'active', channels: initial, limit: 0, break_seconds: 0}]);
+    await restoring;
+    const [staleStream] = streams;
+    staleStream.send({type: 'snapshot', channels: initial, index: 2, total_messages: 7, completed: 1,
+      rows: [{messages: 7}, {}], paused: false, pause_requested: !terminal, break_seconds: 0});
+    const complete = {type: 'complete', total_messages: terminal ? 9 : 10, channels: 4, failed_channels: 0};
+
+    // The append announcement was lost on this tab. In the terminal case
+    // the channel-start events were also lost before completion arrived.
+    staleStream.send(terminal ? complete : {type: 'channel_start', index: 3, total: 4, channel: 'channel-40'});
+    assert.equal(staleStream.closed, true);
+    assert.equal(streams.length, 2);
+    assert.equal(streams[1].url, staleStream.url);
+    assert.equal(byId('pauseQueueScrape').disabled, !terminal);
+    assert.equal(byId('queueCount').textContent, 2);
+
+    const channels = [...initial, source('40'), source('41')];
+    streams[1].send({type: 'snapshot', channels, index: terminal ? 4 : 3, total_messages: 9,
+      completed: terminal ? 4 : 2, rows: [{messages: 7}, {messages: 1}, {messages: 1}, {}],
+      paused: !terminal, break_seconds: 0});
+    assert.equal(byId('queueCount').textContent, 4);
+    assert.equal(byId('queueProgressRows').children[2].children[1].textContent, '1 saved');
+    if (!terminal) {
+      assert.equal(byId('pauseQueueScrape').textContent, 'resume scraping');
+      streams[1].send({type: 'resumed', break_seconds: 0});
+      streams[1].send({type: 'progress', channel: 'channel-40', messages: 2, total_messages: 10});
+      assert.equal(byId('queueProgressRows').children[2].children[1].textContent, '2 messages');
+    }
+    streams[1].send(complete);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(byId('queueCount').textContent, 0);
+    assert.equal(streams.length, 2);
+    assert.equal(requests.filter(({method}) => method === 'POST').length, 0);
+  });
+}
+
+async function fixture(appendBatch) {
   const starts = [];
-  const queue = create({startBatch: async items => {starts.push(items);}, changed() {}});
+  const queue = create({startBatch: async items => {starts.push(items);}, appendBatch, changed() {}});
   await queue.recover(async () => null);
   return {queue, starts};
 }
+
+for (const extra of [[], [channel('41')]]) {
+  test(`a failed append can be retried ${extra.length ? 'with new results' : 'with the same results'}`, async () => {
+    const calls = [];
+    const {queue, starts} = await fixture(async items => {
+      calls.push(ids(items));
+      if (calls.length === 1) throw new Error('synthetic append failure');
+      queue.updateActive([...queue.view().active, ...items]);
+      return true;
+    });
+    await queue.scan(guild, async () => [channel('20')]);
+    assert.equal((await queue.scan(guild, async () => [channel('40')])).state, 'append_failed');
+    assert.deepEqual(ids(queue.view().pending), ['40']);
+    assert.equal((await queue.scan(guild, async () => [channel('40'), ...extra])).state, 'appended');
+    const pending = ['40', ...ids(extra)];
+    assert.deepEqual(calls, [['40'], pending]);
+    assert.deepEqual(ids(queue.view().active), ['20', ...pending]);
+    await queue.finish(true);
+    assert.equal(starts.length, 1);
+    assert.deepEqual(ids(queue.view().sources), []);
+  });
+}
+
+test('a scrape that finishes during append releases the pending batch once', async () => {
+  const append = deferred(), entered = deferred();
+  const {queue, starts} = await fixture(() => {entered.resolve(); return append.promise;});
+  await queue.scan(guild, async () => [channel('20')]);
+  const scan = queue.scan(guild, async () => [channel('40')]);
+  await entered.promise;
+  await queue.finish(true);
+  append.resolve(false);
+  await scan;
+  assert.deepEqual(starts.map(ids), [['20'], ['40']]);
+});
 
 test('undo restores an idle queue once and cannot overwrite later queue changes', async () => {
   const {queue} = await fixture();
@@ -295,11 +477,11 @@ test('server recovery blocks starts, reconstructs its active batch and keeps lat
   const queue = create({startBatch: async items => {starts.push(items);}, changed() {}});
   const recovery = queue.recover(() => snapshot.promise);
   queue.toggle(source('manual'));
-  await queue.scan(guild, async () => [channel('40')]);
+  const scan = queue.scan(guild, async () => [channel('40')]);
   assert.equal(await queue.start(), false);
   assert.equal(queue.beginOtherJob(), false);
   snapshot.resolve({channels: [source('20')], paused: true, needs_account: true});
-  await recovery;
+  await Promise.all([recovery, scan]);
   assert.equal(starts.length, 0);
   assert.deepEqual(ids(queue.view().active), ['20']);
   assert.deepEqual(ids(queue.view().pending), ['manual', '40']);
@@ -309,16 +491,44 @@ test('server recovery blocks starts, reconstructs its active batch and keeps lat
   assert.deepEqual(ids(starts[0]), ['manual', '40']);
 });
 
+test('a duplicate-only scan during recovery does not start manually queued work', async () => {
+  const starts = [], appends = [], snapshot = deferred();
+  const queue = create({
+    startBatch: async items => {starts.push(items);},
+    appendBatch: async items => {appends.push(items);},
+    changed() {},
+  });
+  const recovery = queue.recover(() => snapshot.promise);
+  queue.toggle(source('manual'));
+  const scan = queue.scan(guild, async () => [channel('20'), channel('20')]);
+  await Promise.resolve();
+  snapshot.resolve({channels: [source('20')]});
+  await recovery;
+  assert.equal((await scan).added, 0);
+  assert.equal(appends.length, 0);
+  await queue.finish(true);
+  assert.equal(starts.length, 0);
+  assert.deepEqual(ids(queue.view().sources), ['manual']);
+});
+
 test('recovery with no job releases a scan once, while failed recovery keeps starts blocked', async () => {
   const starts = [], snapshot = deferred();
   const queue = create({startBatch: async items => {starts.push(items);}, changed() {}});
   const recovery = queue.recover(() => snapshot.promise);
-  await queue.scan(guild, async () => [channel('20')]);
-  snapshot.resolve(null); await recovery;
+  const scan = queue.scan(guild, async () => [channel('20')]);
+  await Promise.resolve();
+  snapshot.resolve(null);
+  await Promise.all([recovery, scan]);
   assert.equal(starts.length, 1);
+  const offline = deferred();
   const failed = create({startBatch: async items => {starts.push(items);}, changed() {}});
-  failed.toggle(source('40'));
-  await assert.rejects(failed.recover(async () => {throw new Error('offline');}), /offline/);
+  const failedRecovery = assert.rejects(failed.recover(() => offline.promise), /offline/);
+  const kept = failed.scan(guild, async () => [channel('40')]);
+  await Promise.resolve();
+  offline.reject(new Error('offline'));
+  await failedRecovery;
+  assert.equal((await kept).state, 'waiting');
+  assert.deepEqual(ids(failed.view().sources), ['40']);
   assert.equal(await failed.start(), false);
   assert.equal(starts.length, 1);
 });

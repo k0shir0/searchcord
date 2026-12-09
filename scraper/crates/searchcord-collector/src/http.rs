@@ -701,7 +701,7 @@ fn api_method(path: &str) -> Option<&'static str> {
         {
             "GET"
         }
-        _ if ["pause", "resume", "stop"]
+        _ if ["append", "pause", "resume", "stop"]
             .iter()
             .any(|s| one(path, "/api/scrape/", &format!("/{s}")).is_some())
             || one(path, "/api/dm-clear/", "/stop").is_some()
@@ -1007,7 +1007,7 @@ async fn api<C: Clock>(
                 initial,
                 events,
                 20,
-                false,
+                EventStream::Live,
                 app.boundaries.streams.clone(),
             ));
         }
@@ -1132,7 +1132,7 @@ async fn api<C: Clock>(
                 initial,
                 events,
                 25,
-                true,
+                EventStream::Scrape,
                 app.boundaries.streams.clone(),
             ));
         }
@@ -1148,7 +1148,7 @@ async fn api<C: Clock>(
                 initial,
                 events,
                 25,
-                true,
+                EventStream::DmCleanup,
                 app.boundaries.streams.clone(),
             ));
         }
@@ -1169,6 +1169,21 @@ async fn api<C: Clock>(
                     one(path, "/api/invites/", "/resume").unwrap(),
                     Some(id),
                     token,
+                )
+                .await?
+        }
+        _ if one(path, "/api/scrape/", "/append").is_some() => {
+            let mut m = body(request).await?;
+            let channels = m.list("channels", true);
+            m.finish()?;
+            let _admission = app.boundaries.admission.lock().await;
+            app.available()?;
+            let (account, _) = app.selected().await?;
+            app.scrapes
+                .append(
+                    one(path, "/api/scrape/", "/append").unwrap(),
+                    &account,
+                    channels,
                 )
                 .await?
         }
@@ -1220,15 +1235,22 @@ impl Stream for ReceiverStream {
 fn terminal_type(v: &Value) -> bool {
     matches!(v["type"].as_str(), Some("complete" | "cancelled" | "error"))
 }
+enum EventStream {
+    Live,
+    Scrape,
+    DmCleanup,
+}
+
 fn sse(
     initial: Vec<Value>,
     mut events: broadcast::Receiver<Value>,
     heartbeat: u64,
-    terminal: bool,
+    kind: EventStream,
     control: Control,
 ) -> Response {
     let (tx, rx) = mpsc::channel(8);
     let body_control = control.clone();
+    let terminal = !matches!(kind, EventStream::Live);
     tokio::spawn(async move {
         for event in initial {
             let done = terminal && terminal_type(&event);
@@ -1237,7 +1259,18 @@ fn sse(
             }
         }
         loop {
-            let event = tokio::select! {_=control.stopped()=>return,_=tx.closed()=>return,event=tokio::time::timeout(Duration::from_secs(heartbeat),events.recv())=>match event{Ok(Ok(event))=>event,Ok(Err(broadcast::error::RecvError::Lagged(_)))=>continue,Ok(Err(broadcast::error::RecvError::Closed))=>return,Err(_)=>json!({"type":"ping"})}};
+            let event = tokio::select! {
+                _ = control.stopped() => return,
+                _ = tx.closed() => return,
+                event = tokio::time::timeout(Duration::from_secs(heartbeat), events.recv()) => match event {
+                    Ok(Ok(event)) => event,
+                    // Scrape progress depends on the previous queue and channel index.
+                    // Reconnecting supplies a fresh snapshot before the next event.
+                    Ok(Err(broadcast::error::RecvError::Lagged(_))) if !matches!(kind, EventStream::Scrape) => continue,
+                    Ok(Err(_)) => return,
+                    Err(_) => json!({"type":"ping"}),
+                }
+            };
             let done = terminal && terminal_type(&event);
             if !send_event(&tx, &control, event).await || done {
                 return;
@@ -1493,4 +1526,30 @@ async fn dispatch<C: Clock>(State(app): State<App<C>>, request: Request) -> Resp
         response = Response::from_parts(parts, Body::empty());
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lagged_scrape_progress_closes_before_forwarding_events_from_a_stale_queue() {
+        let (sender, events) = broadcast::channel(1);
+        sender.send(json!({"type":"channels_appended"})).unwrap();
+        sender
+            .send(json!({"type":"channel_start","index":2}))
+            .unwrap();
+        drop(sender);
+
+        let snapshot = json!({"type":"snapshot","index":1});
+        let response = sse(
+            vec![snapshot.clone()],
+            events,
+            25,
+            EventStream::Scrape,
+            Control::default(),
+        );
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body, format!("data: {snapshot}\n\n"));
+    }
 }
