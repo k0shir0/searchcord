@@ -1184,12 +1184,25 @@ function connectScrapeProgress(job_id) {
   $('stopQueueScrape').disabled = false;
   $('pauseQueueScrape').disabled = false;
 
-  const es = new EventSource(`/api/scrape/progress/${job_id}`);
-  es.onmessage = e => {
+  function subscribe() {
+    const es = new EventSource(`/api/scrape/progress/${job_id}`);
+    es.onmessage = event => onMessage(es, event);
+    es.onerror = () => onError(es);
+  }
+
+  function onMessage(es, e) {
     const ev = JSON.parse(e.data);
     const run = S.scrapeRun;
     const channels = run.channels;
     const total = channels.length;
+    if ((ev.type === 'channel_start' && (ev.index > total || ev.total > total)) ||
+        (ev.type === 'complete' && ev.channels > total)) {
+      // The replacement stream starts with the job's saved queue and progress.
+      es.close();
+      $('queueProgressSummary').textContent = 'Reconnecting to refresh scrape progress.';
+      subscribe();
+      return;
+    }
     const row = () => $('queueProgressRows').querySelector(`[data-index="${run.index}"]`);
 
     switch (ev.type) {
@@ -1316,9 +1329,9 @@ function connectScrapeProgress(job_id) {
         finishScrape(ev.message, 'Scrape failed', false, true);
         break;
     }
-  };
+  }
 
-  es.onerror = () => {
+  function onError(es) {
     if (es.readyState === EventSource.CONNECTING) {
       $('queueProgressSummary').textContent = 'Progress connection lost; reconnecting while the server continues scraping.';
       return;
@@ -1326,7 +1339,9 @@ function connectScrapeProgress(job_id) {
     es.close();
     finishScrape('Progress connection lost. Check the terminal before restarting the saved queue.',
       'Progress disconnected', false, true);
-  };
+  }
+
+  subscribe();
 }
 
 function finishScrape(message, title = 'Scrape finished', success = true, refreshData = success) {

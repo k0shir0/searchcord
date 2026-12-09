@@ -52,8 +52,8 @@ function buttonFixture() {
     sessionStorage: {getItem() {}, setItem() {}, removeItem() {}},
     EventSource: class {
       constructor(url) { this.url = url; streams.push(this); }
-      send(event) { this.onmessage({data: JSON.stringify(event)}); }
-      close() {}
+      send(event) { if (!this.closed) this.onmessage({data: JSON.stringify(event)}); }
+      close() { this.closed = true; }
     },
     async fetch(url, {method, body}) {
       const channels = body ? JSON.parse(body).channels : undefined;
@@ -122,6 +122,46 @@ for (const paused of [false, true]) {
   test(`Scan and Scrape appends after delayed recovery of a ${paused ? 'paused' : 'running'} scrape`, () =>
     checkActiveAppend({delayed: true, paused}));
 }
+
+for (const terminal of [false, true]) {
+  test(`progress reconnects after a missed append before the ${terminal ? 'completion' : 'next channel'} event`, async () => {
+    const {byId, initial, activeResponse, requests, streams, restoring} = buttonFixture();
+    activeResponse.resolve([{job_id: 'active', channels: initial, limit: 0, break_seconds: 0}]);
+    await restoring;
+    const [staleStream] = streams;
+    staleStream.send({type: 'snapshot', channels: initial, index: 2, total_messages: 7, completed: 1,
+      rows: [{messages: 7}, {}], paused: false, pause_requested: !terminal, break_seconds: 0});
+    const complete = {type: 'complete', total_messages: terminal ? 9 : 10, channels: 4, failed_channels: 0};
+
+    // The append announcement was lost on this tab. In the terminal case
+    // the channel-start events were also lost before completion arrived.
+    staleStream.send(terminal ? complete : {type: 'channel_start', index: 3, total: 4, channel: 'channel-40'});
+    assert.equal(staleStream.closed, true);
+    assert.equal(streams.length, 2);
+    assert.equal(streams[1].url, staleStream.url);
+    assert.equal(byId('pauseQueueScrape').disabled, !terminal);
+    assert.equal(byId('queueCount').textContent, 2);
+
+    const channels = [...initial, source('40'), source('41')];
+    streams[1].send({type: 'snapshot', channels, index: terminal ? 4 : 3, total_messages: 9,
+      completed: terminal ? 4 : 2, rows: [{messages: 7}, {messages: 1}, {messages: 1}, {}],
+      paused: !terminal, break_seconds: 0});
+    assert.equal(byId('queueCount').textContent, 4);
+    assert.equal(byId('queueProgressRows').children[2].children[1].textContent, '1 saved');
+    if (!terminal) {
+      assert.equal(byId('pauseQueueScrape').textContent, 'resume scraping');
+      streams[1].send({type: 'resumed', break_seconds: 0});
+      streams[1].send({type: 'progress', channel: 'channel-40', messages: 2, total_messages: 10});
+      assert.equal(byId('queueProgressRows').children[2].children[1].textContent, '2 messages');
+    }
+    streams[1].send(complete);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(byId('queueCount').textContent, 0);
+    assert.equal(streams.length, 2);
+    assert.equal(requests.filter(({method}) => method === 'POST').length, 0);
+  });
+}
+
 async function fixture(appendBatch) {
   const starts = [];
   const queue = create({startBatch: async items => {starts.push(items);}, appendBatch, changed() {}});
