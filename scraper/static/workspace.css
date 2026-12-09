@@ -46,6 +46,13 @@
 .scan-hint { margin: 14px 0; }
 .channel-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 18px 0 12px; }
 .channel-heading .cp-head { padding: 0; margin: 0; }
+#memberPanel { margin: 12px 0; }
+#memberPanel summary { cursor: pointer; padding: 10px 0; }
+#memberPanel label { display: grid; gap: 8px; color: var(--ink-soft); font-size: 11px; }
+#memberSearch { width: 100%; min-height: 44px; padding: 10px 12px; background: var(--input-fill); border: 1px solid var(--ice); color: var(--input-ink); }
+#memberSearch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#memberList { list-style: none; margin: 12px 0; padding: 0; max-height: 320px; overflow: auto; }
+#memberList li { border-bottom: 1px solid var(--rule); padding: 10px 0; overflow-wrap: anywhere; }
 .source-tabs { display: flex; gap: 12px; margin-bottom: 22px; }
 .source-tabs button { flex: 1; border: 1px solid var(--rule); color: var(--ink-soft); background: transparent; min-height: 46px; cursor: pointer; padding: 10px; font-family: var(--display); font-size: 15px; }
 .source-tabs button[aria-selected="true"] { color: var(--ice); border-color: var(--ice); background: var(--accent-soft); }

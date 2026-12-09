@@ -187,6 +187,7 @@ impl<C: Clock> App<C> {
                 }
             }
             app.profiles.stop().await;
+            let _collection = app.boundaries.collection.lock().await;
             let _profiles = app.profiles.exclusion().await;
             if let Err(error) = app.writer.barrier().await
                 && first.is_none()
@@ -223,7 +224,7 @@ impl<C: Clock> App<C> {
                 let _profiles=app.profiles.exclusion().await;
                 app.writer.write(|store| {
                     let tx=store.connection_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                    for table in ["message_revisions","message_payloads","messages","message_history","name_values","stats_counts","scrape_cursors","channel_authors","profile_details","profiles","authors","channels","guilds"] {tx.execute(&format!("DELETE FROM {table}"),[])?;}
+                    for table in ["message_revisions","message_payloads","messages","message_history","name_values","stats_counts","scrape_cursors","channel_authors","guild_members","profile_details","profiles","authors","channels","guilds"] {tx.execute(&format!("DELETE FROM {table}"),[])?;}
                     tx.execute("DELETE FROM collection_jobs WHERE kind IN ('scrape','monitor')",[])?;tx.commit()?;Ok(Value::Null)
                 }).await.map_err(|_|http_error(503,"Could not clear the archive; retry when storage is available"))?;
                 let path=app.path.clone();blocking(move||clear_media(&path)).await.map_err(|_|http_error(503,"Archive rows cleared, but cached media could not be removed; retry clear to finish"))?;
@@ -688,6 +689,7 @@ fn api_method(path: &str) -> Option<&'static str> {
         | "/api/export/chatml"
         | "/api/invites/start"
         | "/api/profile-backfill/stop" => "POST",
+        _ if one(path, "/api/guilds/", "/members").is_some() => "GET,POST",
         _ if one(path, "/api/guilds/", "/channels").is_some()
             || one(path, "/api/scrape/progress/", "").is_some()
             || one(path, "/api/dm-clear/progress/", "").is_some()
@@ -1041,6 +1043,17 @@ async fn api<C: Clock>(
             let _admission = app.boundaries.admission.lock().await;
             let (id, token) = app.selected().await?;
             app.invites.start(&text, Some(id), token).await?
+        }
+        _ if one(path, "/api/guilds/", "/members").is_some() => {
+            let guild = one(path, "/api/guilds/", "/members").unwrap();
+            if method == Method::GET {
+                crate::members::list(&app.writer, guild).await?
+            } else {
+                let _collection = app.boundaries.collection.lock().await;
+                app.available()?;
+                let (_, token) = app.selected().await?;
+                crate::members::index(&app.discord, &app.writer, guild, &token).await?
+            }
         }
         _ if one(path, "/api/guilds/", "/channels").is_some() => {
             let include = v.boolean("include_threads");

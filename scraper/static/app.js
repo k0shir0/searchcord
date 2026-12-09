@@ -493,6 +493,7 @@ async function changeSavedAccount(change, options) {
   const revision = ++S.accountRevision;
   setTokenControlsBusy(true);
   S.guild = null;
+  memberRevision++;
   S.guilds = [];
   S.guildLoad?.controller?.abort();
   S.guildLoad = null;
@@ -626,6 +627,7 @@ async function selectGuild(guild, includeThreads = false) {
   const revision = S.accountRevision;
   const viewRevision = ++S.channelViewRevision;
   S.guild = guild;
+  loadMembers(guild);
   $('scanServer').disabled = collectionQueue.view().scanning.includes(String(guild.id));
   document.querySelectorAll('.server-item').forEach(el =>
     el.classList.toggle('active', el.dataset.id === guild.id)

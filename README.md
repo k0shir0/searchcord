@@ -63,6 +63,12 @@ Selecting a server shows message channels the active account can view and read.
 Channel checks run without the collector's built-in pacing delay and honor
 Discord's rate limits.
 
+To index a server's members, select it in **Scrape**, open **Server members**,
+and choose **index members**. The selected account needs Manage Server permission.
+The list can lag recent joins; search the saved list in the same panel. A failed
+refresh keeps the previous index. Member indexes are stored in the collector
+archive and are not included in search-only snapshots.
+
 Use **/** to focus message search.
 
 ## Search only
