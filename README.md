@@ -64,7 +64,8 @@ Channel checks run without the collector's built-in pacing delay and honor
 Discord's rate limits.
 
 To index a server's profiles, select it in **Scrape** and choose **Index Profiles**
-in the collection queue. The selected account needs Manage Server permission.
+alongside the scrape options once the collection queue has a channel or conversation.
+The selected account needs Manage Server permission.
 The index records usernames and display names for that server and can lag recent
 joins. A failed refresh keeps the previous index. Profile indexes are stored in
 the collector archive and are excluded from search-only snapshots.
