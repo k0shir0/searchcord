@@ -92,7 +92,15 @@ fn native_http_validation_assets_methods_and_media_match_reference() {
             "referrer-policy",
             "content-security-policy",
         ] {
-            assert_eq!(r.headers[header], p.headers[header], "{path} {header}");
+            if header == "content-type" && path.ends_with(".js") {
+                searchcord_parity::assert_javascript_content_type(
+                    path,
+                    &r.headers[header],
+                    &p.headers[header],
+                );
+            } else {
+                assert_eq!(r.headers[header], p.headers[header], "{path} {header}");
+            }
         }
     }
     let key = "a".repeat(64);

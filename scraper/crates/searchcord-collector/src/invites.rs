@@ -187,7 +187,7 @@ impl<C: Clock> Clone for Invites<C> {
     }
 }
 impl<C: Clock> Invites<C> {
-    /// The archive and pacing gate must already be initialized. Recovery never starts HTTP work.
+    /// The archive and pacing gate must already be initialized. Only pacing survives restart.
     pub async fn open(path: PathBuf, client: Discord<C>, clock: Arc<C>) -> Result<Self> {
         let load_path = path.clone();
         let saved: Option<Value> = tokio::task::spawn_blocking(move || -> Result<Option<Value>> {
@@ -201,49 +201,18 @@ impl<C: Clock> Invites<C> {
             Ok(last)
         })
         .await??;
-        let mut next_at = 0.0;
-        let mut job = None;
-        let mut recovered = false;
-        if let Some(saved) = saved {
-            next_at = clock.now()
-                + (saved["next_attempt_at"]
-                    .as_f64()
-                    .filter(|n| n.is_finite())
-                    .unwrap_or(0.0)
-                    - clock.wall())
-                .max(0.0);
-            let mut restored = saved
-                .get("job")
-                .filter(|v| v.is_object())
-                .cloned()
-                .ok_or("Invalid saved invite queue")?;
-            if restored["running"] == true {
-                for item in restored["items"]
-                    .as_array_mut()
-                    .ok_or("Invalid saved invite items")?
-                {
-                    if item["status"] == "joining" {
-                        item["status"] = json!("uncertain");
-                        item["message"] = json!(
-                            "Request interrupted. Check Discord; this invite will not be replayed."
-                        );
-                    }
-                }
-                restored["paused"] = json!(true);
-                restored["status"] = json!("paused");
-                restored["message"] =
-                    json!("Recovered after restart. Resume pending invites when ready.");
-                recovered = true;
-            }
-            job = Some(restored);
-        }
+        let next_at = saved
+            .as_ref()
+            .and_then(|saved| saved["next_attempt_at"].as_f64())
+            .filter(|n| n.is_finite())
+            .map_or(0.0, |at| clock.now() + (at - clock.wall()).max(0.0));
         let service = Self {
             inner: Arc::new(Inner {
                 path,
                 client,
                 clock,
                 state: Mutex::new(State {
-                    job,
+                    job: None,
                     next_at,
                     active: None,
                     error: None,
@@ -254,7 +223,11 @@ impl<C: Clock> Invites<C> {
                 events: broadcast::channel(CAPACITY).0,
             }),
         };
-        if recovered {
+        if saved
+            .as_ref()
+            .is_some_and(|saved| saved.get("job").is_some())
+        {
+            // Remove legacy invite history, keeping the outstanding pacing deadline.
             service.persist().await?;
         }
         Ok(service)
@@ -262,6 +235,9 @@ impl<C: Clock> Invites<C> {
     fn snapshot(&self, state: &State) -> Value {
         let mut job = state.job.clone();
         if let Some(job) = job.as_mut() {
+            if let Some(items) = job["items"].as_array_mut() {
+                items.retain(|item| !item.is_null());
+            }
             job["wait_seconds"] = json!(if job["running"] == true {
                 (state.next_at - self.inner.clock.now()).max(0.0).ceil() as u64
             } else {
@@ -286,10 +262,7 @@ impl<C: Clock> Invites<C> {
     async fn persist(&self) -> Result<()> {
         let saved = {
             let state = self.inner.state.lock().await;
-            state.job.as_ref().map(|job| json!({"job":job,"next_attempt_at":self.inner.clock.wall() + (state.next_at - self.inner.clock.now()).max(0.0)}))
-        };
-        let Some(saved) = saved else {
-            return Ok(());
+            json!({"next_attempt_at": self.inner.clock.wall() + (state.next_at - self.inner.clock.now()).max(0.0)})
         };
         let path = self.inner.path.clone();
         let wall = self.inner.clock.wall();
@@ -388,6 +361,32 @@ impl<C: Clock> Invites<C> {
         })
         .await?
     }
+    /// Forget a terminal result locally; this never contacts Discord or changes membership.
+    pub async fn dismiss_result(&self, id: &str, code: &str) -> Result<Value> {
+        let mut state = self.inner.state.lock().await;
+        matching(&state, id)?;
+        let job = state.job.as_mut().unwrap();
+        let running = job["running"] == true;
+        let items = job["items"].as_array_mut().ok_or("Invalid invite items")?;
+        let Some(index) = items.iter().position(|item| item["code"] == code) else {
+            // A second tab may already have dismissed this result.
+            return Ok(self.snapshot(&state));
+        };
+        if !matches!(items[index]["status"].as_str(), Some("joined" | "failed")) {
+            return Err(http_error(
+                409,
+                "Only completed invite results can be removed.",
+            ));
+        }
+        if running {
+            // The worker uses positional indices. Drop the payload without shifting later items.
+            items[index] = Value::Null;
+        } else {
+            items.remove(index);
+        }
+        self.publish(&state);
+        Ok(self.snapshot(&state))
+    }
     pub async fn stop(&self, id: &str) -> Result<Value> {
         let this = self.clone();
         let id = id.to_owned();
@@ -415,7 +414,7 @@ impl<C: Clock> Invites<C> {
         })
         .await?
     }
-    /// Shutdown joins network/checkpoint tasks. Preserved queues recover paused.
+    /// Shutdown joins network and pacing checkpoint tasks.
     pub async fn shutdown(&self, preserve: bool) -> Result<()> {
         let this = self.clone();
         tokio::spawn(async move {
@@ -489,7 +488,7 @@ impl<C: Clock> Invites<C> {
                 });
             } else if let Err(error) = &result {
                 let connection = error.downcast_ref::<reqwest::Error>().is_some();
-                if let Some(i) = current {
+                if let Some(i) = current.filter(|&i| !job["items"][i].is_null()) {
                     job["items"][i]["status"] = json!("failed");
                     job["items"][i]["message"] = json!(if connection {
                         "Connection lost; check Discord before retrying."
@@ -505,6 +504,9 @@ impl<C: Clock> Invites<C> {
                 });
             }
             job["running"] = json!(job["paused"] == true);
+            if let Some(items) = job["items"].as_array_mut() {
+                items.retain(|item| !item.is_null());
+            }
             self.publish(&state);
         }
         if let Err(error) = self.persist().await {
@@ -711,7 +713,7 @@ impl<C: Clock> Invites<C> {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|i| i["status"] != "joined")
+                .filter(|i| !i.is_null() && i["status"] != "joined")
                 .count();
             job["status"] = json!("complete");
             job["message"] = json!(if failures == 0 {
