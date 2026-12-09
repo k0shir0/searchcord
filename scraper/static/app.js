@@ -1147,18 +1147,18 @@ function appendScrapeRows(channels) {
 
 async function restoreScrape() {
   try {
-    const job = await collectionQueue.recover(async () => {
+    await collectionQueue.recover(async () => {
       const jobs = await api('/api/scrape/active');
       return jobs.find(item => item.job_id === sessionStorage.getItem('searchcord.scrapeJob')) || jobs[0];
+    }, job => {
+      S.activeJobKind = 'scrape';
+      $('scrapeLimit').value = job.limit || '';
+      $('harvestProfiles').setAttribute('aria-pressed', String(job.harvest_profiles === true));
+      $('fastScrape').setAttribute('aria-pressed', String(job.fast_pacing === true));
+      prepareScrapeProgress(collectionQueue.view().active, job.limit);
+      setScrapeBreakCountdown(job.break_seconds);
+      connectScrapeProgress(job.job_id);
     });
-    if (!job) return;
-    S.activeJobKind = 'scrape';
-    $('scrapeLimit').value = job.limit || '';
-    $('harvestProfiles').setAttribute('aria-pressed', String(job.harvest_profiles === true));
-    $('fastScrape').setAttribute('aria-pressed', String(job.fast_pacing === true));
-    prepareScrapeProgress(collectionQueue.view().active, job.limit);
-    setScrapeBreakCountdown(job.break_seconds);
-    connectScrapeProgress(job.job_id);
   } catch (error) {
     $('queueProgress').hidden = false;
     $('queueProgressTitle').textContent = 'Could not reconnect to scrape';
