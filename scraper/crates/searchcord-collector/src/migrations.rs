@@ -193,6 +193,12 @@ pub fn initialize_with_hook(
     }
     tx.execute_batch("DROP VIEW IF EXISTS message_records;")?;
     object_sql(&tx, false)?;
+    let member_columns = columns(&tx, "guild_members")?;
+    for name in ["nickname", "joined_at"] {
+        if member_columns.contains(name) {
+            tx.execute_batch(&format!("ALTER TABLE guild_members DROP COLUMN {name}"))?;
+        }
+    }
     if !columns(&tx, "authors")?.contains("last_message_id") {
         tx.execute_batch(
             "ALTER TABLE authors ADD COLUMN last_message_id TEXT NOT NULL DEFAULT '0'",

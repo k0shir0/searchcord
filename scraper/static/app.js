@@ -218,6 +218,7 @@ function switchSource(source) {
     button.tabIndex = selected ? 0 : -1;
     $('source-' + button.dataset.source).hidden = !selected;
   });
+  renderProfileIndex();
   if (source === 'dms') loadDms();
   filterCollection();
 }
@@ -493,7 +494,7 @@ async function changeSavedAccount(change, options) {
   const revision = ++S.accountRevision;
   setTokenControlsBusy(true);
   S.guild = null;
-  memberRevision++;
+  renderProfileIndex();
   S.guilds = [];
   S.guildLoad?.controller?.abort();
   S.guildLoad = null;
@@ -627,7 +628,7 @@ async function selectGuild(guild, includeThreads = false) {
   const revision = S.accountRevision;
   const viewRevision = ++S.channelViewRevision;
   S.guild = guild;
-  loadMembers(guild);
+  renderProfileIndex();
   $('scanServer').disabled = collectionQueue.view().scanning.includes(String(guild.id));
   document.querySelectorAll('.server-item').forEach(el =>
     el.classList.toggle('active', el.dataset.id === guild.id)
@@ -1016,8 +1017,7 @@ function renderQueue() {
   const chips = $('queueChips');
   $('queueCount').textContent = sources.length;
   const showSetup = !active && sources.length > 0;
-  bar.querySelector('.queue-controls').hidden = !showSetup;
-  bar.querySelector('.queue-hint').hidden = !showSetup;
+  bar.querySelectorAll('[data-scrape-setup]').forEach(control => { control.hidden = !showSetup; });
   chips.hidden = sources.length === 0 && !$('queueProgress').hidden;
   document.querySelectorAll('.ch-item').forEach(row => {
     const queued = sources.some(ch => ch.id === row.dataset.id);

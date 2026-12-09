@@ -1,4 +1,4 @@
-//! Member searches use the selected account and the collector's shared request gate.
+//! Profile indexing uses the selected account and the collector's shared request gate.
 use crate::{
     Result,
     discord::{Discord, Request},
@@ -89,8 +89,6 @@ pub async fn index<C: Clock>(
                 id.to_owned(),
                 username.to_owned(),
                 user["global_name"].as_str().map(str::to_owned),
-                member["nick"].as_str().map(str::to_owned),
-                joined.to_owned(),
             ));
         }
         if members.len() as u64 == total {
@@ -105,10 +103,10 @@ pub async fn index<C: Clock>(
         .write(move |store| {
             let tx = store.connection_mut().transaction()?;
             tx.execute("DELETE FROM guild_members WHERE guild_id=?", [&guild])?;
-            for (id, username, display, nickname, joined) in &members {
+            for (id, username, display_name) in &members {
                 tx.execute(
-                    "INSERT INTO guild_members VALUES (?,?,?,?,?,?)",
-                    params![guild, id, username, display, nickname, joined],
+                    "INSERT INTO guild_members (guild_id,user_id,username,display_name) VALUES (?,?,?,?)",
+                    params![guild, id, username, display_name],
                 )?;
             }
             tx.commit()?;
@@ -122,9 +120,22 @@ pub async fn list(writer: &Writer, guild: &str) -> Result<Value> {
         return Err(http_error(400, "Enter a valid server ID."));
     }
     let guild = guild.to_owned();
-    writer.write(move |store| {
-        let mut query = store.connection().prepare("SELECT user_id,username,display_name,nickname,joined_at FROM guild_members WHERE guild_id=? ORDER BY COALESCE(nickname,display_name,username) COLLATE NOCASE,user_id")?;
-        let members = query.query_map([guild], |row| Ok(json!({"id":row.get::<_,String>(0)?,"username":row.get::<_,String>(1)?,"display_name":row.get::<_,Option<String>>(2)?,"nickname":row.get::<_,Option<String>>(3)?,"joined_at":row.get::<_,String>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(json!({"members":members}))
-    }).await
+    writer
+        .write(move |store| {
+            let mut query = store.connection().prepare(
+                "SELECT user_id, username, display_name FROM guild_members
+                 WHERE guild_id=? ORDER BY COALESCE(display_name, username) COLLATE NOCASE, user_id",
+            )?;
+            let members = query
+                .query_map([guild], |row| {
+                    Ok(json!({
+                        "id": row.get::<_, String>(0)?,
+                        "username": row.get::<_, String>(1)?,
+                        "display_name": row.get::<_, Option<String>>(2)?,
+                    }))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(json!({"members":members}))
+        })
+        .await
 }

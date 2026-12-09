@@ -161,7 +161,7 @@
       <section class="collection-panel" aria-label="Collection sources">
         <div class="source-tabs" role="tablist" aria-label="Source type"><button id="sourceChannels" role="tab" aria-selected="true" aria-controls="source-channels" data-source="channels">channels</button><button id="sourceDms" role="tab" aria-selected="false" aria-controls="source-dms" tabindex="-1" data-source="dms">direct messages</button></div>
         <label class="collection-filter">Find a channel or conversation<input type="search" id="collectionSearch" placeholder="filter by name" autocomplete="off"></label>
-        <div id="source-channels" role="tabpanel" aria-labelledby="sourceChannels"><p class="queue-hint scan-hint" id="scanHint">Double-click a server to scan and scrape its readable channels. Names containing “bot” are skipped.</p><div class="server-list" id="serverList"><p class="placeholder-msg">Your servers appear here after connecting.</p></div><p class="collection-status" id="scanStatus" role="status"></p><div class="content" id="content"><div class="empty-state" id="emptyState"><p>Select a server to browse channels.</p></div><div class="channels-pane" id="channelsPane"><div class="channel-heading"><h4 class="cp-head" id="cpHead"></h4><button class="btn-ghost" id="scanServer" type="button" disabled>scan &amp; scrape</button></div><details id="memberPanel"><summary>Server members</summary><p class="queue-hint">Indexing requires Manage Server permission. Recently joined members may not appear immediately.</p><button class="btn-ghost" id="indexMembers" type="button">index members</button><p id="memberStatus" class="collection-status" role="status"></p><label for="memberSearch">Search indexed members<input id="memberSearch" type="search" autocomplete="off"></label><ul id="memberList"></ul><button class="btn-ghost" id="moreMembers" type="button" hidden>show more</button></details><div class="cp-body" id="cpBody"></div></div></div></div>
+        <div id="source-channels" role="tabpanel" aria-labelledby="sourceChannels"><p class="queue-hint scan-hint" id="scanHint">Double-click a server to scan and scrape its readable channels. Names containing “bot” are skipped.</p><div class="server-list" id="serverList"><p class="placeholder-msg">Your servers appear here after connecting.</p></div><p class="collection-status" id="scanStatus" role="status"></p><div class="content" id="content"><div class="empty-state" id="emptyState"><p>Select a server to browse channels.</p></div><div class="channels-pane" id="channelsPane"><div class="channel-heading"><h4 class="cp-head" id="cpHead"></h4><button class="btn-ghost" id="scanServer" type="button" disabled>scan &amp; scrape</button></div><div class="cp-body" id="cpBody"></div></div></div></div>
         <div id="source-dms" role="tabpanel" aria-labelledby="sourceDms" hidden><div id="dmBody"><p class="placeholder-msg">Open direct messages to load conversations.</p></div></div>
       </section>
       <section class="collection-panel monitoring-panel" aria-label="Live monitoring"><div class="panel-heading"><h3>Live monitor <span class="live-badge" id="liveBadge"></span></h3><button class="btn-ghost" id="stopAllLive">stop all</button></div>
@@ -172,8 +172,8 @@
     <section class="queue-bar" id="queueBar" aria-label="Collection queue"><div class="qb-left"><h3 class="qb-label">Collection queue</h3><span class="qb-count" id="queueCount">0</span></div><div class="qb-chips" id="queueChips"></div>
       <div class="queue-undo" id="queueUndo" hidden><p role="status" id="queueUndoStatus"></p><button type="button" class="btn-ghost" id="undoClearQueue">Undo</button></div>
       <div class="queue-controls">
-        <label class="qb-limit">Messages per channel<input type="number" id="scrapeLimit" placeholder="all history" min="0" step="100"></label>
-        <button class="btn-ghost scrape-toggle" id="harvestProfiles" type="button" aria-pressed="false" aria-describedby="harvestProfilesHint">
+        <label class="qb-limit" data-scrape-setup>Messages per channel<input type="number" id="scrapeLimit" placeholder="all history" min="0" step="100"></label>
+        <button class="btn-ghost queue-icon-button" id="harvestProfiles" type="button" aria-pressed="false" aria-describedby="harvestProfilesHint" data-scrape-setup>
           <svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round">
             <path d="M13.5 7.5H16l2 2.5h2a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-4.5"/>
             <circle class="toggle-fill" cx="13.5" cy="15.5" r="2.75"/>
@@ -182,14 +182,22 @@
           </svg>
           Fetch extended profiles
         </button>
-        <button class="btn-ghost scrape-toggle" id="fastScrape" type="button" aria-pressed="false" aria-describedby="fastScrapeHint" title="Shorten scrape waits by 70%">
+        <button class="btn-ghost queue-icon-button" id="fastScrape" type="button" aria-pressed="false" aria-describedby="fastScrapeHint" title="Shorten scrape waits by 70%" data-scrape-setup>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path class="toggle-fill" d="M13 2 4 14h7l-1 8 10-13h-7l1-7Z"/></svg>
           Fast scrape
         </button>
         <span class="sr-only" id="fastScrapeHint">Shortens the wait between requests and the break after 100 successful requests by 70%. Discord rate limits still apply.</span>
-        <div class="qb-right"><button class="btn-ghost" id="clearQueue">clear queue</button><button class="btn-mint" id="startScrape" disabled>start scraping</button></div>
+        <button class="btn-ghost queue-icon-button" id="indexProfiles" type="button" aria-describedby="profileIndexStatus" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round">
+            <circle cx="12" cy="7" r="4"/>
+            <path d="M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2"/>
+          </svg>
+          Index Profiles
+        </button>
+        <div class="qb-right" data-scrape-setup><button class="btn-ghost" id="clearQueue">clear queue</button><button class="btn-mint" id="startScrape" disabled>start scraping</button></div>
       </div>
-      <p class="queue-hint"><span id="harvestProfilesHint">With extended profiles enabled, each new user's profile is saved before the next message page.</span> Stopping preserves saved work and the resume cursor.</p>
+      <p class="queue-hint" id="profileIndexStatus" role="status">Select a server to index profiles.</p>
+      <p class="queue-hint" data-scrape-setup><span id="harvestProfilesHint">With extended profiles enabled, each new user's profile is saved before the next message page.</span> Stopping preserves saved work and the resume cursor.</p>
       <section class="queue-progress" id="queueProgress" aria-label="Scrape progress" hidden>
         <div class="queue-progress-head">
           <div>

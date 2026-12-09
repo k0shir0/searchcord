@@ -4,10 +4,8 @@
 let inviteJob = null;
 let invitePoll = null;
 let inviteJoined = 0;
-let memberData = [];
-let memberLimit = 100;
-let memberRevision = 0;
-let membersBusy = false;
+let indexingGuild = null;
+let profileIndexResult = null;
 
 function initCollectionAutomation() {
   $('inviteForm').addEventListener('submit', startInvites);
@@ -25,53 +23,47 @@ function initCollectionAutomation() {
     finally { resume.disabled = false; }
   });
   $('scanServer').addEventListener('click', () => { if (S.guild) scanGuild(S.guild); });
-  $('indexMembers').addEventListener('click', indexMembers);
-  $('memberSearch').addEventListener('input', () => { memberLimit = 100; renderMembers(); });
-  $('moreMembers').addEventListener('click', () => { memberLimit += 100; renderMembers(); });
+  $('indexProfiles').addEventListener('click', indexProfiles);
+  renderProfileIndex();
   refreshInvites();
 }
 
-async function loadMembers(guild) {
-  const revision = ++memberRevision;
-  memberData = []; memberLimit = 100;
-  $('memberSearch').value = '';
-  $('memberStatus').textContent = 'Loading saved members…';
-  renderMembers();
-  try {
-    const result = await api(`/api/guilds/${encodeURIComponent(guild.id)}/members`);
-    if (revision !== memberRevision) return;
-    memberData = result.members;
-    $('memberStatus').textContent = `${memberData.length} indexed members.`;
-    renderMembers();
-  } catch (error) {
-    if (revision === memberRevision) $('memberStatus').textContent = `Could not load members: ${error.message}`;
+function renderProfileIndex() {
+  const guild = $('source-channels').hidden ? null : S.guild;
+  const button = $('indexProfiles');
+  button.disabled = !guild;
+  button.setAttribute('aria-disabled', String(!!indexingGuild));
+
+  let message = 'Select a server to index profiles.';
+  if (indexingGuild) {
+    message = `Indexing profiles in ${indexingGuild.name}…`;
+  } else if (guild) {
+    const result = profileIndexResult;
+    message = result?.guildId === guild.id && result.accountRevision === S.accountRevision
+      ? result.message
+      : `Save usernames and display names in ${guild.name}. Requires Manage Server permission.`;
   }
+  $('profileIndexStatus').textContent = message;
 }
 
-async function indexMembers() {
-  if (!S.guild || membersBusy) return;
+async function indexProfiles() {
+  if ($('indexProfiles').disabled || indexingGuild) return;
   const guild = S.guild;
-  const revision = memberRevision;
-  membersBusy = true; $('indexMembers').disabled = true;
-  $('memberStatus').textContent = `Indexing members in ${guild.name}…`;
-  try {
-    await api(`/api/guilds/${encodeURIComponent(guild.id)}/members`, {method: 'POST'});
-    if (revision === memberRevision) await loadMembers(guild);
-  } catch (error) {
-    if (revision === memberRevision) $('memberStatus').textContent = `Could not index members: ${error.message}`;
-  } finally { membersBusy = false; $('indexMembers').disabled = false; }
-}
+  const accountRevision = S.accountRevision;
+  indexingGuild = guild;
+  renderProfileIndex();
 
-function renderMembers() {
-  const query = $('memberSearch').value.trim().toLocaleLowerCase();
-  const matches = memberData.filter(member => [member.id, member.username, member.display_name, member.nickname].some(value => value?.toLocaleLowerCase().includes(query)));
-  const list = $('memberList'); list.replaceChildren();
-  for (const member of matches.slice(0, memberLimit)) {
-    const item = ce('li');
-    item.textContent = `${member.nickname || member.display_name || member.username} · ${member.username} · ${member.id}`;
-    list.appendChild(item);
+  let message;
+  try {
+    const {count} = await api(`/api/guilds/${encodeURIComponent(guild.id)}/members`, {method: 'POST'});
+    message = `Indexed ${n(count)} ${count === 1 ? 'profile' : 'profiles'} in ${guild.name}.`;
+  } catch (error) {
+    message = `Could not index profiles in ${guild.name}. ${error.message}`;
+  } finally {
+    profileIndexResult = {guildId: guild.id, accountRevision, message};
+    indexingGuild = null;
+    renderProfileIndex();
   }
-  $('moreMembers').hidden = matches.length <= memberLimit;
 }
 
 async function scanGuild(guild) {

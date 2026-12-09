@@ -18,8 +18,8 @@ CREATE TABLE guilds (id TEXT PRIMARY KEY, name TEXT NOT NULL);
 
 CREATE TABLE guild_members (
                 guild_id TEXT NOT NULL, user_id TEXT NOT NULL,
-                username TEXT NOT NULL, display_name TEXT, nickname TEXT,
-                joined_at TEXT NOT NULL, PRIMARY KEY (guild_id, user_id)) WITHOUT ROWID;
+                username TEXT NOT NULL, display_name TEXT,
+                PRIMARY KEY (guild_id, user_id)) WITHOUT ROWID;
 
 CREATE TABLE legacy_message_attachments (
                 message_id INTEGER PRIMARY KEY, attachments TEXT NOT NULL);
