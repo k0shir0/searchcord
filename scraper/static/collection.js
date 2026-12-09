@@ -6,6 +6,8 @@ let invitePoll = null;
 let inviteJoined = 0;
 let inviteVersion = 0;
 let inviteDismissing = false;
+let indexingGuild = null;
+let profileIndexResult = null;
 
 function initCollectionAutomation() {
   $('inviteForm').addEventListener('submit', startInvites);
@@ -23,7 +25,47 @@ function initCollectionAutomation() {
     finally { resume.disabled = false; }
   });
   $('scanServer').addEventListener('click', () => { if (S.guild) scanGuild(S.guild); });
+  $('indexProfiles').addEventListener('click', indexProfiles);
+  renderProfileIndex();
   refreshInvites();
+}
+
+function renderProfileIndex() {
+  const guild = $('source-channels').hidden ? null : S.guild;
+  const button = $('indexProfiles');
+  button.disabled = !guild;
+  button.setAttribute('aria-disabled', String(!!indexingGuild));
+
+  let message = 'Select a server to index profiles.';
+  if (indexingGuild) {
+    message = `Indexing profiles in ${indexingGuild.name}…`;
+  } else if (guild) {
+    const result = profileIndexResult;
+    message = result?.guildId === guild.id && result.accountRevision === S.accountRevision
+      ? result.message
+      : `Save usernames and display names in ${guild.name}. Requires Manage Server permission.`;
+  }
+  $('profileIndexStatus').textContent = message;
+}
+
+async function indexProfiles() {
+  if ($('indexProfiles').disabled || indexingGuild) return;
+  const guild = S.guild;
+  const accountRevision = S.accountRevision;
+  indexingGuild = guild;
+  renderProfileIndex();
+
+  let message;
+  try {
+    const {count} = await api(`/api/guilds/${encodeURIComponent(guild.id)}/members`, {method: 'POST'});
+    message = `Indexed ${n(count)} ${count === 1 ? 'profile' : 'profiles'} in ${guild.name}.`;
+  } catch (error) {
+    message = `Could not index profiles in ${guild.name}. ${error.message}`;
+  } finally {
+    profileIndexResult = {guildId: guild.id, accountRevision, message};
+    indexingGuild = null;
+    renderProfileIndex();
+  }
 }
 
 async function scanGuild(guild) {

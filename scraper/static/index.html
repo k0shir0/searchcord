@@ -171,9 +171,9 @@
     </div>
     <section class="queue-bar" id="queueBar" aria-label="Collection queue"><div class="qb-left"><h3 class="qb-label">Collection queue</h3><span class="qb-count" id="queueCount">0</span></div><div class="qb-chips" id="queueChips"></div>
       <div class="queue-undo" id="queueUndo" hidden><p role="status" id="queueUndoStatus"></p><button type="button" class="btn-ghost" id="undoClearQueue">Undo</button></div>
-      <div class="queue-controls">
+      <div class="queue-controls" data-scrape-setup hidden>
         <label class="qb-limit">Messages per channel<input type="number" id="scrapeLimit" placeholder="all history" min="0" step="100"></label>
-        <button class="btn-ghost scrape-toggle" id="harvestProfiles" type="button" aria-pressed="false" aria-describedby="harvestProfilesHint">
+        <button class="btn-ghost queue-icon-button" id="harvestProfiles" type="button" aria-pressed="false" aria-describedby="harvestProfilesHint">
           <svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round">
             <path d="M13.5 7.5H16l2 2.5h2a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-4.5"/>
             <circle class="toggle-fill" cx="13.5" cy="15.5" r="2.75"/>
@@ -182,14 +182,22 @@
           </svg>
           Fetch extended profiles
         </button>
-        <button class="btn-ghost scrape-toggle" id="fastScrape" type="button" aria-pressed="false" aria-describedby="fastScrapeHint" title="Shorten scrape waits by 70%">
+        <button class="btn-ghost queue-icon-button" id="fastScrape" type="button" aria-pressed="false" aria-describedby="fastScrapeHint" title="Shorten scrape waits by 70%">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path class="toggle-fill" d="M13 2 4 14h7l-1 8 10-13h-7l1-7Z"/></svg>
           Fast scrape
         </button>
         <span class="sr-only" id="fastScrapeHint">Shortens the wait between requests and the break after 100 successful requests by 70%. Discord rate limits still apply.</span>
+        <button class="btn-ghost queue-icon-button" id="indexProfiles" type="button" aria-describedby="profileIndexStatus" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round">
+            <circle cx="12" cy="7" r="4"/>
+            <path d="M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2"/>
+          </svg>
+          Index Profiles
+        </button>
         <div class="qb-right"><button class="btn-ghost" id="clearQueue">clear queue</button><button class="btn-mint" id="startScrape" disabled>start scraping</button></div>
       </div>
-      <p class="queue-hint"><span id="harvestProfilesHint">With extended profiles enabled, each new user's profile is saved before the next message page.</span> Stopping preserves saved work and the resume cursor.</p>
+      <p class="queue-hint" id="profileIndexStatus" role="status" data-scrape-setup hidden>Select a server to index profiles.</p>
+      <p class="queue-hint" data-scrape-setup hidden><span id="harvestProfilesHint">With extended profiles enabled, each new user's profile is saved before the next message page.</span> Stopping preserves saved work and the resume cursor.</p>
       <section class="queue-progress" id="queueProgress" aria-label="Scrape progress" hidden>
         <div class="queue-progress-head">
           <div>
