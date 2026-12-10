@@ -22,9 +22,9 @@ const profileView = new SearchcordProfile($('#profileHost'), {
 });
 
 function tray(open) {
-  $('#filterTray').hidden = !open;
-  $('.search-surface').classList.toggle('is-expanded', open);
-  $('#filterToggle').setAttribute('aria-expanded', String(open));
+  $('#queryBlock').classList.toggle('is-expanded', open);
+  searchInput.setAttribute('aria-expanded', String(open));
+  $('#filterTray').inert = !open;
 }
 function error(message = '') {
   $('#searchError').textContent = message;
@@ -236,12 +236,49 @@ async function submitSearch(scroll = false) {
   } catch (exception) { error(exception.message); }
 }
 form.addEventListener('submit', event => { event.preventDefault(); submitSearch(true); });
-$('#filterToggle').addEventListener('click', () => tray($('#filterTray').hidden));
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !$('#filterTray').hidden && form.contains(event.target)) {
+const banner = $('#queryBlock');
+const filterTray = $('#filterTray');
+const filterForm = $('#filterForm');
+const filterControls = [...filterForm.querySelectorAll('label, button')];
+const prompts = [searchInput.placeholder, 'try “bug reports”', 'try “meeting notes”', 'try “weekend plans”'];
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let promptIndex = 0;
+setInterval(() => {
+  if (reducedMotion.matches || document.hidden || searchInput.value || document.activeElement === searchInput) return;
+  promptIndex = (promptIndex + 1) % prompts.length;
+  searchInput.placeholder = prompts[promptIndex];
+}, 4000);
+
+filterForm.addEventListener('submit', e => { e.preventDefault(); submitSearch(true); });
+searchInput.addEventListener('focus', () => tray(true));
+searchInput.addEventListener('click', () => tray(true));
+banner.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !filterTray.inert) {
+    searchInput.focus();
     tray(false);
-    $('#filterToggle').focus();
   }
+});
+document.addEventListener('pointerdown', e => {
+  if (!banner.contains(e.target)) tray(false);
+});
+banner.addEventListener('click', e => {
+  if (filterTray.inert || form.contains(e.target) || filterControls.some(control => control.contains(e.target))) return;
+  const style = getComputedStyle(banner);
+  const queryClearance = parseFloat(style.getPropertyValue('--query-clearance'));
+  const filterClearance = parseFloat(style.getPropertyValue('--filter-clearance'));
+  const near = (control, clearance) => {
+    const {left, right, top, bottom} = control.getBoundingClientRect();
+    return e.clientX >= left - clearance && e.clientX <= right + clearance &&
+      e.clientY >= top - clearance && e.clientY <= bottom + clearance;
+  };
+  if (!near(form, queryClearance) && !filterControls.some(control => near(control, filterClearance))) {
+    tray(false);
+  }
+});
+banner.addEventListener('focusout', e => {
+  if (e.relatedTarget && !banner.contains(e.relatedTarget)) tray(false);
+});
+document.addEventListener('keydown', event => {
   if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.target.closest('input,textarea,select,[contenteditable]')) {
     event.preventDefault(); focusSearch();
   }
@@ -249,7 +286,8 @@ document.addEventListener('keydown', event => {
 for (const input of [searchInput, ...filters, ...dateFields]) input.addEventListener('input', () => {
   input.removeAttribute('aria-invalid'); error();
 });
-$('#clearFilters').addEventListener('click', () => {
+filterForm.addEventListener('reset', event => {
+  event.preventDefault();
   for (const input of [...filters,...dateFields]) { input.value = ''; input.removeAttribute('aria-invalid'); }
   for (const controller of suggestionRequests.values()) controller.abort();
   for (const timer of suggestionTimers.values()) clearTimeout(timer);
