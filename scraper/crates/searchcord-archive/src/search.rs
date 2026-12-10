@@ -121,8 +121,16 @@ pub(crate) fn records(
     if keys.is_empty() {
         return Ok(vec![]);
     }
+    let view = if column == "id" && db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='view' AND name='current_message_records')",
+        [], |row| row.get::<_, bool>(0),
+    )? {
+        "current_message_records"
+    } else {
+        "message_records"
+    };
     let sql = format!(
-        "SELECT * FROM message_records WHERE {column} IN ({}) ORDER BY {column} DESC",
+        "SELECT * FROM {view} WHERE {column} IN ({}) ORDER BY {column} DESC",
         vec!["?"; keys.len()].join(",")
     );
     db.prepare(&sql)?

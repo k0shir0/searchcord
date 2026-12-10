@@ -565,11 +565,21 @@ pub fn search_authors(path: impl AsRef<Path>, q: &str) -> Result<Value> {
     }
     let pattern = format!("{}%", literal(&q.chars().take(100).collect::<String>()));
     let db = connect(path.as_ref(), 5)?;
-    Ok(json!(rows(
-        &db,
-        "SELECT id AS author_id,name AS author_name FROM authors WHERE name LIKE ? ESCAPE '!' ORDER BY name COLLATE NOCASE,id LIMIT 20",
-        [pattern]
-    )?))
+    let observed_names: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='author_names')",
+        [],
+        |row| row.get(0),
+    )?;
+    let sql = if observed_names {
+        "SELECT id AS author_id,name AS author_name FROM authors WHERE id IN (
+            SELECT id FROM authors WHERE name LIKE ?1 ESCAPE '!'
+            UNION SELECT user_id FROM author_names WHERE username LIKE ?1 ESCAPE '!'
+         ) ORDER BY name COLLATE NOCASE,id LIMIT 20"
+    } else {
+        "SELECT id AS author_id,name AS author_name FROM authors WHERE name LIKE ? ESCAPE '!'
+         ORDER BY name COLLATE NOCASE,id LIMIT 20"
+    };
+    Ok(json!(rows(&db, sql, [pattern])?))
 }
 
 fn iso_date(value: &str) -> Option<NaiveDate> {

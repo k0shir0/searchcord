@@ -231,7 +231,8 @@ fn build_inner(
     let source_bytes: u64 = db.query_row("PRAGMA source.page_count", [], |r| r.get::<_, u64>(0))?
         * db.query_row("PRAGMA source.page_size", [], |r| r.get::<_, u64>(0))?;
     let source_pages = page_usage(&db, "source")?;
-    for table in METADATA {
+    let mut has_author_names = false;
+    for table in METADATA.into_iter().chain(["author_names"]) {
         let sql: Option<String> = db
             .query_row(
                 "SELECT sql FROM source.sqlite_master WHERE type='table' AND name=?",
@@ -239,22 +240,53 @@ fn build_inner(
                 |r| r.get(0),
             )
             .optional()?;
-        if let Some(sql) = sql {
-            db.execute_batch(&sql)?;
+        if let Some(sql) = &sql {
+            db.execute_batch(sql)?;
             db.execute(
                 &format!("INSERT INTO {table} SELECT * FROM source.{table}"),
                 [],
             )?;
         } else if table == "profile_details" {
             db.execute_batch("CREATE TABLE profile_details(user_id TEXT PRIMARY KEY,payload TEXT NOT NULL,fetched_at TEXT NOT NULL)")?;
-        } else {
+        } else if table != "author_names" {
             return Err(invalid("Missing required archive metadata table"));
+        }
+        if table == "author_names" && sql.is_some() {
+            has_author_names = true;
+            db.execute_batch(
+                "CREATE INDEX idx_author_names_username ON author_names(username COLLATE NOCASE)",
+            )?;
         }
     }
     db.execute_batch("INSERT INTO ref_values(value) SELECT DISTINCT CAST(author_id AS TEXT) FROM source.messages WHERE author_id IS NOT NULL;
         INSERT INTO message_sources(channel_id,guild_id) SELECT DISTINCT CAST(channel_id AS TEXT),CAST(guild_id AS TEXT) FROM source.messages;
         INSERT INTO record_names(value) SELECT value FROM source.name_values WHERE value IS NOT NULL UNION SELECT name FROM source.guilds WHERE name IS NOT NULL
         UNION SELECT name FROM source.channels WHERE name IS NOT NULL UNION SELECT name FROM source.authors WHERE name IS NOT NULL;")?;
+    if has_author_names {
+        db.execute_batch("INSERT OR IGNORE INTO record_names(value) SELECT COALESCE(global_name, username) FROM author_names")?;
+    }
+    let has_nicknames: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM source.sqlite_master WHERE type='table' AND name='guild_author_names')",
+        [], |row| row.get(0),
+    )?;
+    if has_nicknames {
+        db.execute_batch(
+            "INSERT OR IGNORE INTO record_names(value)
+             SELECT n.nickname FROM source.guild_author_names n
+             WHERE n.nickname IS NOT NULL AND EXISTS (
+               SELECT 1 FROM source.messages m WHERE m.author_id=n.author_id AND m.guild_id=n.guild_id
+             );",
+        )?;
+    }
+    let has_current_records: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM source.sqlite_master WHERE type='view' AND name='current_message_records')",
+        [], |row| row.get(0),
+    )?;
+    let records_view = if has_current_records {
+        "current_message_records"
+    } else {
+        "message_records"
+    };
     let fields = FIELDS
         .iter()
         .map(|c| format!("r.{c}"))
@@ -265,7 +297,7 @@ fn build_inner(
     {
         // Keep the source cursor in this scope so failures close all statements
         // before the caller removes its owned temporary file (also on Windows).
-        let mut statement=db.prepare(&format!("SELECT {fields},s.ref,a.ref,nc.id,ng.id,na.id FROM source.message_records r
+        let mut statement=db.prepare(&format!("SELECT {fields},s.ref,a.ref,nc.id,ng.id,na.id FROM source.{records_view} r
             LEFT JOIN message_sources s ON s.channel_id IS r.channel_id AND s.guild_id IS r.guild_id LEFT JOIN ref_values a ON a.value=r.author_id
             LEFT JOIN record_names nc ON nc.value=r.channel_name LEFT JOIN record_names ng ON ng.value=r.guild_name
             LEFT JOIN record_names na ON na.value=r.author_name ORDER BY r.id"))?;

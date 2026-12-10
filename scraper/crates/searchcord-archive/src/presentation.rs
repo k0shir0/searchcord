@@ -212,6 +212,18 @@ impl Archive {
         } else {
             json!({})
         };
+        let observed_name = if exists(db, "author_names")? {
+            db.query_row(
+                "SELECT username, COALESCE(global_name, username) AS display_name
+                 FROM author_names WHERE user_id=?",
+                [uid],
+                object_row,
+            )
+            .optional()?
+        } else {
+            None
+        }
+        .unwrap_or(Value::Null);
         let scraped = basic.is_some();
         let basic = basic.unwrap_or_else(|| json!({}));
         let user = &payload["user"];
@@ -274,8 +286,8 @@ impl Archive {
             created
         };
         Ok(
-            json!({"id":uid,"username":fallback(&[&user["username"],&basic["username"],&author]),
-            "display_name":fallback(&[&user["global_name"],&basic["global_name"],&author]),
+            json!({"id":uid,"username":fallback(&[&observed_name["username"],&user["username"],&basic["username"],&author]),
+            "display_name":fallback(&[&observed_name["display_name"],&user["global_name"],&basic["global_name"],&author]),
             "avatar_url":avatar.as_deref().map(|s|media::local_url(&self.path,s)),"banner_url":banner.as_deref().map(|s|media::local_url(&self.path,s)),"media":statuses,
             "bio":fallback(&[&details["bio"],&user["bio"],&json!("")]),"online_status":online,"custom_status":custom,
             "pronouns":fallback(&[&details["pronouns"],&json!("")]),"accent_color":fallback(&[&details["accent_color"],&user["accent_color"],&basic["accent_color"]]),
@@ -344,9 +356,27 @@ impl Archive {
         let db = session.database();
         let pattern = format!("{}%", search::like_literal(q));
         let values: Vec<Value> = if kind == "author" {
-            db.prepare("SELECT a.id,a.name,p.username FROM authors a LEFT JOIN profiles p ON p.user_id=a.id WHERE a.id IN (
-            SELECT id FROM authors WHERE name LIKE ? ESCAPE '!' UNION SELECT user_id FROM profiles WHERE username LIKE ? ESCAPE '!' UNION SELECT id FROM authors WHERE id=?) ORDER BY a.name COLLATE NOCASE,a.id LIMIT 20")?
-            .query_map(params![pattern,pattern,q],object_row)?.collect::<rusqlite::Result<_>>()?
+            let sql = if exists(db, "author_names")? {
+                "SELECT a.id,a.name,COALESCE(n.username,p.username) AS username FROM authors a
+                 LEFT JOIN author_names n ON n.user_id=a.id LEFT JOIN profiles p ON p.user_id=a.id
+                 WHERE a.id IN (
+                    SELECT id FROM authors WHERE name LIKE ?1 ESCAPE '!'
+                    UNION SELECT user_id FROM author_names WHERE username LIKE ?1 ESCAPE '!'
+                    UNION SELECT p.user_id FROM profiles p WHERE p.username LIKE ?1 ESCAPE '!'
+                      AND NOT EXISTS (SELECT 1 FROM author_names n WHERE n.user_id=p.user_id)
+                    UNION SELECT id FROM authors WHERE id=?2
+                 ) ORDER BY a.name COLLATE NOCASE,a.id LIMIT 20"
+            } else {
+                "SELECT a.id,a.name,p.username FROM authors a LEFT JOIN profiles p ON p.user_id=a.id
+                 WHERE a.id IN (
+                    SELECT id FROM authors WHERE name LIKE ?1 ESCAPE '!'
+                    UNION SELECT user_id FROM profiles WHERE username LIKE ?1 ESCAPE '!'
+                    UNION SELECT id FROM authors WHERE id=?2
+                 ) ORDER BY a.name COLLATE NOCASE,a.id LIMIT 20"
+            };
+            db.prepare(sql)?
+                .query_map(params![pattern, q], object_row)?
+                .collect::<rusqlite::Result<_>>()?
         } else {
             db.create_scalar_function(
                 "search_label",

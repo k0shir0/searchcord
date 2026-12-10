@@ -687,7 +687,7 @@ impl<C: Clock> Scrapes<C> {
         channel: &str,
         params: Vec<(String, String)>,
         token: &str,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<(Vec<Value>, String)> {
         let mut attempts = 0u32;
         loop {
             self.checkpoint(job.clone()).await?;
@@ -708,7 +708,7 @@ impl<C: Clock> Scrapes<C> {
                                 json!({"type":"retry_resumed","channel_id":channel,"stage":"fetch","attempts":attempts}),
                             );
                         }
-                        return Ok(messages);
+                        return Ok((messages, crate::storage::now()));
                     }
                     _ => ("Invalid JSON response".to_owned(), 0.0),
                 },
@@ -779,19 +779,20 @@ impl<C: Clock> Scrapes<C> {
         &self,
         job: Arc<Job>,
         channel: Value,
-        messages: Vec<Value>,
+        page: (Vec<Value>, String),
         next: Value,
         history: bool,
         more: bool,
     ) -> Result<()> {
         let writer = self.0.writer.clone();
+        let (messages, observed_at) = page;
         tokio::spawn(async move {
             let mut state=job.state.lock().await;let old=state.clone();let id=job.id.clone();
             let saved=writer.write(move|store| {
                 let cid=channel["id"].as_str().unwrap();let mut committed=Value::Null;
                 let mut checkpoint=|db:&Connection,inserted:usize|->Result<()> {let mut channel_state=next.clone();channel_state["messages"]=json!(old["channel_state"]["messages"].as_u64().unwrap_or(0)+inserted as u64);let event=json!({"type":"progress","channel":channel["name"],"messages":channel_state["messages"],"total_messages":old["total_messages"].as_u64().unwrap_or(0)+inserted as u64});committed=project(&old,Some(&event),&json!({"channel_state":channel_state}));save_job(db,&id,"scrape",&committed)};
                 if messages.is_empty(){let tx=store.connection_mut().transaction()?;if history{tx.execute("UPDATE scrape_cursors SET history_complete=1 WHERE channel_id=?",[cid])?;}else if !more{tx.execute("UPDATE scrape_cursors SET pending_after_message_id=NULL,pending_before_message_id=NULL WHERE channel_id=?",[cid])?;}checkpoint(&tx,0)?;tx.commit()?;}
-                else {let pending=(!history&&more).then(||(old["channel_state"]["anchor"].as_str(),next["before"].as_str()));let context=PageContext {channel_id:cid,channel_name:channel["name"].as_str().unwrap_or(""),guild_id:channel["guild_id"].as_str(),guild_name:channel["guild_name"].as_str().unwrap_or(""),history_page:history,pending,clear_pending:!history&&!more,history_complete:history&&!more};store.save_page_with_hook(&messages,&context,checkpoint)?;}
+                else {let pending=(!history&&more).then(||(old["channel_state"]["anchor"].as_str(),next["before"].as_str()));let context=PageContext {channel_id:cid,channel_name:channel["name"].as_str().unwrap_or(""),guild_id:channel["guild_id"].as_str(),guild_name:channel["guild_name"].as_str().unwrap_or(""),observed_at:Some(&observed_at),history_page:history,pending,clear_pending:!history&&!more,history_complete:history&&!more};store.save_page_with_hook(&messages,&context,checkpoint)?;}
                 Ok(committed)
             }).await?;
             *state=saved;*job.notice.lock().unwrap()=None;let _=job.events.send(state["last_event"].clone());Ok::<_,Box<dyn std::error::Error+Send+Sync>>(())
@@ -879,7 +880,7 @@ impl<C: Clock> Scrapes<C> {
             } else if cs["stage"] == "newer" {
                 params.push(("after".into(), cs["newest"].as_str().unwrap_or("0").into()));
             }
-            let messages = self
+            let (messages, observed_at) = self
                 .fetch(job.clone(), channel["id"].as_str().unwrap(), params, token)
                 .await?;
             let history = cs["stage"] == "history";
@@ -945,7 +946,7 @@ impl<C: Clock> Scrapes<C> {
                     .page(
                         job.clone(),
                         channel.clone(),
-                        fresh.clone(),
+                        (fresh.clone(), observed_at.clone()),
                         next.clone(),
                         history,
                         more,

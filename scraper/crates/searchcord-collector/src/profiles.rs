@@ -3,7 +3,7 @@ use crate::{
     Result,
     discord::{Discord, Request},
     pacing::{Clock, Control, Options, Response, SystemClock, WaitEvent},
-    storage::canonical_json,
+    storage::{canonical_json, now, observe_author},
 };
 use reqwest::Method;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::Value as SqlValue};
@@ -252,6 +252,7 @@ impl<C: Clock> Profiles<C> {
                 retry_seconds(&response),
             ));
         }
+        let observed_at = now();
         let payload = response.json().map_err(|_| {
             error(
                 502,
@@ -291,12 +292,15 @@ impl<C: Clock> Profiles<C> {
         let bot = i64::from(truthy(&user["bot"]));
         let raw = canonical_json(&payload)?;
         let uid = uid.to_owned();
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, false);
+        let account = user.clone();
         self.database(move |db| {
             let tx = db.transaction()?;
+            if let Some(name) = observe_author(&tx, &uid, &account, &observed_at)? {
+                tx.execute("UPDATE authors SET name=? WHERE id=? AND name IS NOT ?", params![name,uid,name])?;
+            }
             tx.execute("INSERT INTO profiles(user_id,username,global_name,avatar_hash,banner_hash,accent_color,bot,public_flags,fetched_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,global_name=excluded.global_name,avatar_hash=excluded.avatar_hash,banner_hash=excluded.banner_hash,accent_color=excluded.accent_color,bot=excluded.bot,public_flags=excluded.public_flags,fetched_at=excluded.fetched_at",
-                params![uid,username,fields[0],fields[1],fields[2],fields[3],bot,fields[4],now])?;
-            tx.execute("INSERT INTO profile_details(user_id,payload,fetched_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at", params![uid,raw,now])?;
+                params![uid,username,fields[0],fields[1],fields[2],fields[3],bot,fields[4],observed_at])?;
+            tx.execute("INSERT INTO profile_details(user_id,payload,fetched_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at", params![uid,raw,observed_at])?;
             tx.commit()?;
             Ok(())
         }).await?;

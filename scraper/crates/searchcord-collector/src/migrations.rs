@@ -191,7 +191,9 @@ pub fn initialize_with_hook(
     }) {
         tx.execute_batch("DROP TRIGGER messages_fts_update;")?;
     }
-    tx.execute_batch("DROP VIEW IF EXISTS message_records;")?;
+    tx.execute_batch(
+        "DROP VIEW IF EXISTS current_message_records; DROP VIEW IF EXISTS message_records;",
+    )?;
     object_sql(&tx, false)?;
     let member_columns = columns(&tx, "guild_members")?;
     for name in ["nickname", "joined_at"] {
