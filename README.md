@@ -8,6 +8,12 @@
 <p align="center">Archive Discord messages. Search them locally.</p>
 
 <p align="center">
+  <a href="https://github.com/k0shir0/searchcord/releases"><img src="https://img.shields.io/github/downloads/k0shir0/searchcord/total?label=downloads&amp;color=2ea776" alt="GitHub release downloads"></a>
+  <a href="https://github.com/k0shir0/searchcord/blob/main/Cargo.toml"><img src="https://img.shields.io/badge/written_in-Rust-de5b37?logo=rust&amp;logoColor=white" alt="Written in Rust"></a>
+  <a href="https://github.com/k0shir0/searchcord/releases/latest"><img src="https://img.shields.io/github/v/release/k0shir0/searchcord?label=release&amp;color=4078c0" alt="Latest GitHub release"></a>
+</p>
+
+<p align="center">
   <a href="#get-started">Get started</a> ·
   <a href="#search-only">Search only</a> ·
   <a href="#your-data">Your data</a> ·
