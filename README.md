@@ -33,7 +33,7 @@ root to pull and rebuild the current branch. See the
 ## Users Guide
 
 Collection requires a Discord token. Read the [use warning in the license](LICENSE)
-before collecting data.
+before collecting data. Get your discord token [here](https://gist.github.com/MarvNC/e601f3603df22f36ebd3102c501116c6) in the browser.
 
 1. Open **Settings**, name your Discord token and select **save & use token**.
 2. In **Scrape**, select **connect Discord**, queue channels or direct messages and select **start scraping**. Leave the message limit blank to collect full history. If you clear the queue, use **Undo** to restore it before making another queue change.
@@ -78,6 +78,7 @@ Use an updated Searchcord build to open a collector archive after this upgrade.
 If you return to an older collector, open a copy made before the upgrade.
 
 Use **/** to focus message search.
+
 
 ## Search only
 
