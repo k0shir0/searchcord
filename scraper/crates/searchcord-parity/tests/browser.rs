@@ -249,12 +249,18 @@ fn unchanged_viewer_search_pagination_profiles_filters_and_privacy_work_in_brows
     browser.wait(&format!(
         "return document.querySelector('#pageNumber').textContent==='Page 1{total}'"
     ));
-    browser.click("#filterToggle");
-    browser.wait("return !document.querySelector('#filterTray').hidden");
+    assert!(
+        browser
+            .js("return document.querySelector('#filterToggle') === null")
+            .as_bool()
+            .unwrap()
+    );
+    browser.click("#searchInput");
+    browser.wait("return !document.querySelector('#filterTray').inert");
     browser.js("const input=document.querySelector('#author'); input.value='30'; input.dispatchEvent(new Event('change',{bubbles:true})); return true;");
     browser.wait("return new URL(location.href).searchParams.get('author_id')==='30' && document.querySelector('#resultBody').getAttribute('aria-busy')==='false'");
-    browser.click("#filterToggle");
-    browser.wait("return document.querySelector('#filterTray').hidden");
+    browser.js("document.querySelector('#searchInput').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); return true;");
+    browser.wait("return document.querySelector('#filterTray').inert");
     browser.click("#messages .message-author");
     browser.wait("return !document.querySelector('#profileSection').hidden && document.querySelector('#profileHost').textContent.includes('Fixture Author')");
     assert_eq!(

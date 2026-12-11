@@ -80,12 +80,85 @@ pub(crate) fn image_urls(attachments: &Value) -> Option<String> {
         Some(urls.join("\n"))
     }
 }
+/// Save the newest observed account name and return its display label if accepted.
+pub(crate) fn observe_author(
+    db: &Connection,
+    id: &str,
+    user: &Value,
+    observed_at: &str,
+) -> rusqlite::Result<Option<String>> {
+    let Some(username) = nonempty(&user["username"]) else {
+        return Ok(None);
+    };
+    // A first partial observation after an upgrade can reuse the newest
+    // explicit display name (including a removal) from the archive.
+    db.prepare_cached(
+        "INSERT INTO author_names(user_id, username, global_name, observed_at)
+         VALUES (?1, ?2, CASE
+             WHEN ?5 THEN ?3
+             WHEN NOT EXISTS (SELECT 1 FROM author_names WHERE user_id = ?1) THEN (
+                 SELECT name FROM (
+                     SELECT NULLIF(json_extract(payload.payload, '$.author.global_name'), '') AS name,
+                         payload.last_seen_at AS observed_at, 0 AS priority
+                     FROM authors previous JOIN message_payloads payload
+                       ON payload.message_id = CAST(previous.last_message_id AS INTEGER)
+                     WHERE previous.id = ?1
+                       AND json_type(payload.payload, '$.author.global_name') IN ('text', 'null')
+                     UNION ALL
+                     SELECT NULLIF(profile.global_name, ''), profile.fetched_at, 1
+                     FROM profiles profile LEFT JOIN profile_details details
+                       ON details.user_id = profile.user_id AND details.fetched_at = profile.fetched_at
+                     WHERE profile.user_id = ?1 AND (profile.global_name IS NOT NULL
+                        OR json_type(details.payload, '$.user.global_name') = 'null')
+                 ) ORDER BY julianday(observed_at) DESC, priority DESC LIMIT 1
+             )
+         END, ?4)
+         ON CONFLICT(user_id) DO UPDATE SET username = excluded.username,
+           global_name = CASE WHEN ?5 THEN excluded.global_name ELSE author_names.global_name END,
+           observed_at = excluded.observed_at
+         WHERE excluded.observed_at > author_names.observed_at
+         RETURNING COALESCE(global_name, username)",
+    )?
+    .query_row(
+        params![
+            id,
+            username,
+            nonempty(&user["global_name"]),
+            observed_at,
+            user.get("global_name")
+                .is_some_and(|value| value.is_null() || value.is_string()),
+        ],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+pub(crate) fn observe_nickname(
+    db: &Connection,
+    guild: i64,
+    author: i64,
+    nickname: &Value,
+    observed_at: &str,
+) -> rusqlite::Result<()> {
+    cached_execute(
+        db,
+        "INSERT INTO guild_author_names(guild_id, author_id, nickname, observed_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(guild_id, author_id) DO UPDATE SET nickname = excluded.nickname,
+           observed_at = excluded.observed_at
+         WHERE excluded.observed_at > guild_author_names.observed_at",
+        params![guild, author, nonempty(nickname), observed_at],
+    )?;
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct PageContext<'a> {
     pub channel_id: &'a str,
     pub channel_name: &'a str,
     pub guild_id: Option<&'a str>,
     pub guild_name: &'a str,
+    pub observed_at: Option<&'a str>,
     pub history_page: bool,
     pub pending: Option<(Option<&'a str>, Option<&'a str>)>,
     pub clear_pending: bool,
@@ -135,40 +208,72 @@ impl Store {
             "INSERT INTO channels VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET guild_id=excluded.guild_id,name=excluded.name WHERE guild_id IS NOT excluded.guild_id OR name IS NOT excluded.name",
             params![context.channel_id, context.guild_id, context.channel_name],
         )?;
-        let mut authors: HashMap<String, (i64, String)> = HashMap::new();
+        let capture;
+        let observed_at = match context.observed_at {
+            Some(at) => at,
+            None => {
+                capture = now();
+                &capture
+            }
+        };
+        let guild_id = context.guild_id.map(str::parse::<i64>).transpose()?;
+        let mut authors: HashMap<i64, (i64, &Value, bool)> = HashMap::new();
+        let mut nicknames: HashMap<i64, (i64, &Value)> = HashMap::new();
         let mut newest = i64::MIN;
         let mut oldest = i64::MAX;
         for m in messages {
             let id = ident(&m["id"])?;
             newest = newest.max(id);
             oldest = oldest.min(id);
-            let author = text(&m["author"]["id"]);
-            if authors.get(&author).is_none_or(|old| id > old.0) {
-                authors.insert(
-                    author.clone(),
-                    (
-                        id,
-                        nonempty(&m["author"]["global_name"])
-                            .or_else(|| nonempty(&m["author"]["username"]))
-                            .unwrap_or("")
-                            .to_owned(),
-                    ),
-                );
+            let author = ident(&m["author"]["id"])?;
+            let account = m.get("webhook_id").is_none_or(|v| !truthy(v));
+            if authors.get(&author).is_none_or(|old| id >= old.0) {
+                authors.insert(author, (id, &m["author"], account));
             }
-            if m.get("webhook_id").is_none_or(|v| !truthy(v)) {
+            if account
+                && guild_id.is_some()
+                && let Some(nickname) = m["member"].get("nick")
+                && (nickname.is_string() || nickname.is_null())
+                && nicknames.get(&author).is_none_or(|old| id >= old.0)
+            {
+                nicknames.insert(author, (id, nickname));
+            }
+        }
+        for (author, (id, user, account)) in authors {
+            let author = author.to_string();
+            let observed_name = if account {
                 cached_execute(
                     &tx,
                     "INSERT OR IGNORE INTO channel_authors VALUES (?,?)",
                     params![context.channel_id, author],
                 )?;
-            }
-        }
-        for (author, (id, name)) in authors {
+                observe_author(&tx, &author, user, observed_at)?
+            } else {
+                None
+            };
+            let label = nonempty(&user["global_name"])
+                .or_else(|| nonempty(&user["username"]))
+                .unwrap_or("");
             cached_execute(
                 &tx,
-                "INSERT INTO authors VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,last_message_id=excluded.last_message_id WHERE CAST(excluded.last_message_id AS INTEGER)>CAST(authors.last_message_id AS INTEGER)",
-                params![author, name, id.to_string()],
+                "INSERT INTO authors(id, name, last_message_id)
+                 VALUES (?1, COALESCE(?4, (SELECT COALESCE(global_name, username)
+                                          FROM author_names WHERE user_id = ?1), ?2), ?3)
+                 ON CONFLICT(id) DO UPDATE SET
+                   name = CASE WHEN ?4 IS NOT NULL THEN ?4
+                               WHEN NOT EXISTS (SELECT 1 FROM author_names WHERE user_id = ?1)
+                                 THEN excluded.name ELSE authors.name END,
+                   last_message_id = CAST(MAX(CAST(excluded.last_message_id AS INTEGER),
+                                              CAST(authors.last_message_id AS INTEGER)) AS TEXT)
+                 WHERE (?4 IS NOT NULL AND authors.name IS NOT ?4)
+                    OR CAST(excluded.last_message_id AS INTEGER) > CAST(authors.last_message_id AS INTEGER)",
+                params![author, label, id.to_string(), observed_name],
             )?;
+        }
+        if let Some(guild) = guild_id {
+            for (author, (_, nickname)) in nicknames {
+                observe_nickname(&tx, guild, author, nickname, observed_at)?;
+            }
         }
         let inserted = save_payloads(&tx, messages, context, "collection")?;
         cached_execute(

@@ -274,10 +274,12 @@ impl Archive {
         let deadline = Instant::now() + self.timeout;
         db.progress_handler(1000, Some(move || Instant::now() > deadline));
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if ![9, 10, codec::VERSION].contains(&version) {
+        if version != codec::VERSION
+            && !crate::READABLE_COLLECTION_SCHEMA_VERSIONS.contains(&version)
+        {
             return Err(ArchiveError::new(
                 503,
-                "This display app needs a schema v9/v10 archive or a verified search snapshot.",
+                "This display app needs a schema v9, v10 or v11 archive or a verified search snapshot.",
             ));
         }
         let decoder = if version == codec::VERSION {

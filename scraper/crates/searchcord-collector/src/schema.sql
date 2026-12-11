@@ -1,7 +1,16 @@
--- Standard collection schema v10, matching storage.py. No credentials.
+-- Collection schema v11. No credentials.
 CREATE TABLE authors (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL,
                 last_message_id TEXT NOT NULL DEFAULT '0');
+
+CREATE TABLE author_names (
+                user_id TEXT PRIMARY KEY, username TEXT NOT NULL,
+                global_name TEXT, observed_at TEXT NOT NULL);
+
+CREATE TABLE guild_author_names (
+                guild_id INTEGER NOT NULL, author_id INTEGER NOT NULL,
+                nickname TEXT, observed_at TEXT NOT NULL,
+                PRIMARY KEY (guild_id, author_id)) WITHOUT ROWID;
 
 CREATE TABLE channel_authors (
                 channel_id TEXT NOT NULL, author_id TEXT NOT NULL,
@@ -96,9 +105,20 @@ CREATE VIEW message_records AS
                 LEFT JOIN guilds g ON g.id=CAST(m.guild_id AS TEXT)
                 LEFT JOIN authors a ON a.id=CAST(m.author_id AS TEXT);
 
+CREATE VIEW current_message_records AS
+                SELECT r.id, r.channel_id, r.guild_id, r.author_id, r.content, r.timestamp,
+                       r.image_urls, r.channel_name, r.guild_name,
+                       COALESCE(n.nickname, a.global_name, a.username, r.author_name) author_name
+                FROM message_records r
+                LEFT JOIN author_names a ON a.user_id=r.author_id
+                LEFT JOIN guild_author_names n ON n.guild_id=CAST(r.guild_id AS INTEGER)
+                                               AND n.author_id=CAST(r.author_id AS INTEGER);
+
 CREATE INDEX idx_au_id_guild ON messages(author_id,id,guild_id);
 
 CREATE INDEX idx_authors_name ON authors(name COLLATE NOCASE);
+
+CREATE INDEX idx_author_names_username ON author_names(username COLLATE NOCASE);
 
 CREATE INDEX idx_ch_id ON messages(channel_id,id);
 
@@ -167,4 +187,4 @@ CREATE TRIGGER messages_stats_insert
                     ('hour',strftime('%H',((new.id >> 22)+1420070400000)/1000.0,'unixepoch'),1)
                 ON CONFLICT(kind,key) DO UPDATE SET count=count+1;
                 END;
-PRAGMA user_version=10;
+PRAGMA user_version=11;

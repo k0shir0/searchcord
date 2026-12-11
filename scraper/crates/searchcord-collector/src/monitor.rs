@@ -384,6 +384,7 @@ impl<C: Clock> Monitors<C> {
         job: &Monitor,
         channel: &Value,
         messages: Vec<Value>,
+        observed_at: String,
         next: Value,
     ) -> Result<()> {
         let mut state = job.state.lock().await;
@@ -398,6 +399,7 @@ impl<C: Clock> Monitors<C> {
                     channel_name: channel["name"].as_str().unwrap_or(""),
                     guild_id: channel["guild_id"].as_str(),
                     guild_name: channel["guild_name"].as_str().unwrap_or(""),
+                    observed_at: Some(&observed_at),
                     ..PageContext::default()
                 };
                 store.save_page_with_hook(&messages, &context, |db, _| {
@@ -457,8 +459,9 @@ impl<C: Clock> Monitors<C> {
                 })
                 .await?;
         } else if save_observed && response.status == 200 {
+            let observed_at = crate::storage::now();
             let saved = job.state.lock().await.clone();
-            self.page(job, channel, vec![response.json()?], saved)
+            self.page(job, channel, vec![response.json()?], observed_at, saved)
                 .await?;
         }
         Ok(())
@@ -476,6 +479,7 @@ impl<C: Clock> Monitors<C> {
         if response.status != 200 {
             return Ok(());
         }
+        let observed_at = crate::storage::now();
         let payload = response.json()?;
         let mut messages = payload
             .as_array()
@@ -534,7 +538,7 @@ impl<C: Clock> Monitors<C> {
         } else if state["last_id"].is_null() || id(&newest)? > id(&state["last_id"])? {
             next["last_id"] = newest;
         }
-        self.page(job, channel, messages.clone(), next.clone())
+        self.page(job, channel, messages.clone(), observed_at, next.clone())
             .await?;
         let media = self.0.media.lock().unwrap().clone();
         if let Some(media) = media {

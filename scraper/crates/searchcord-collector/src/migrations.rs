@@ -154,7 +154,7 @@ pub fn initialize_with_hook(
     let mut db = Connection::open(&path)?;
     db.busy_timeout(Duration::from_secs(30))?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 10 {
+    if version > searchcord_archive::COLLECTION_SCHEMA_VERSION {
         return Err("This archive uses a newer storage format; update Searchcord first".into());
     }
     let credentials_migrated = migrate_credentials(&mut db, vault)?;
@@ -191,7 +191,9 @@ pub fn initialize_with_hook(
     }) {
         tx.execute_batch("DROP TRIGGER messages_fts_update;")?;
     }
-    tx.execute_batch("DROP VIEW IF EXISTS message_records;")?;
+    tx.execute_batch(
+        "DROP VIEW IF EXISTS current_message_records; DROP VIEW IF EXISTS message_records;",
+    )?;
     object_sql(&tx, false)?;
     let member_columns = columns(&tx, "guild_members")?;
     for name in ["nickname", "joined_at"] {
@@ -242,7 +244,11 @@ pub fn initialize_with_hook(
         tx.execute_batch("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild'); INSERT INTO messages_fts(messages_fts) VALUES ('optimize');")?;
     }
     object_sql(&tx, true)?;
-    tx.execute_batch("PRAGMA user_version=10")?;
+    tx.pragma_update(
+        None,
+        "user_version",
+        searchcord_archive::COLLECTION_SCHEMA_VERSION,
+    )?;
     before_commit(&tx)?;
     tx.commit()?;
     if migrate || migrate_history {

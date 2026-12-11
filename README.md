@@ -70,6 +70,13 @@ The index records usernames and display names for that server and can lag recent
 joins. A failed refresh keeps the previous index. Profile indexes are stored in
 the collector archive and are excluded from search-only snapshots.
 
+When a scrape sees a new username or display name, Browse uses it for older
+messages from the same Discord account. A server nickname applies to messages
+from that server once Discord provides it on a message or through Index
+Profiles. Rebuild an existing search snapshot to include newer names.
+Use an updated Searchcord build to open a collector archive after this upgrade.
+If you return to an older collector, open a copy made before the upgrade.
+
 Use **/** to focus message search.
 
 ## Search only

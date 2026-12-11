@@ -6,3 +6,6 @@ pub use archive::{Archive, ArchiveError, ReadSession, SearchOptions, snowflake_d
 pub mod media;
 mod presentation;
 pub use presentation::{image_url, search_label, unicode_digits, user_id};
+
+pub const COLLECTION_SCHEMA_VERSION: i64 = 11;
+pub const READABLE_COLLECTION_SCHEMA_VERSIONS: [i64; 3] = [9, 10, COLLECTION_SCHEMA_VERSION];

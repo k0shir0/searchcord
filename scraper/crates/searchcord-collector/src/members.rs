@@ -4,6 +4,7 @@ use crate::{
     discord::{Discord, Request},
     discovery::http_error,
     pacing::{Clock, Options},
+    storage::{now, observe_nickname},
     writer::Writer,
 };
 use chrono::DateTime;
@@ -19,9 +20,11 @@ pub async fn index<C: Clock>(
     guild: &str,
     token: &str,
 ) -> Result<Value> {
-    if !guild.parse::<i64>().is_ok_and(|id| id > 0) {
-        return Err(http_error(400, "Enter a valid server ID."));
-    }
+    let guild_id = guild
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| http_error(400, "Enter a valid server ID."))?;
     let invalid = || {
         http_error(
             502,
@@ -29,6 +32,7 @@ pub async fn index<C: Clock>(
         )
     };
     let mut members = Vec::new();
+    let mut nicknames = Vec::new();
     let mut after = None;
     let mut last_id = 0_i64;
     let mut expected = None;
@@ -54,6 +58,7 @@ pub async fn index<C: Clock>(
                 },
             ));
         }
+        let observed_at = now();
         let data = response.json().map_err(|_| invalid())?;
         if data["guild_id"].as_str() != Some(guild) {
             return Err(invalid());
@@ -90,6 +95,11 @@ pub async fn index<C: Clock>(
                 username.to_owned(),
                 user["global_name"].as_str().map(str::to_owned),
             ));
+            if let Some(nickname) = member.get("nick")
+                && (nickname.is_string() || nickname.is_null())
+            {
+                nicknames.push((numeric, nickname.clone(), observed_at.clone()));
+            }
         }
         if members.len() as u64 == total {
             break;
@@ -108,6 +118,9 @@ pub async fn index<C: Clock>(
                     "INSERT INTO guild_members (guild_id,user_id,username,display_name) VALUES (?,?,?,?)",
                     params![guild, id, username, display_name],
                 )?;
+            }
+            for (id, nickname, observed_at) in nicknames {
+                observe_nickname(&tx, guild_id, id, &nickname, &observed_at)?;
             }
             tx.commit()?;
             Ok(json!({"count": members.len()}))

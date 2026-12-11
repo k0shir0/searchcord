@@ -460,7 +460,7 @@ fn missing_old_and_wal_archives() {
         response.json()["detail"]
             .as_str()
             .unwrap()
-            .contains("schema v9/v10")
+            .contains("schema v9, v10 or v11")
     );
     fs::write(old.archive().with_file_name("synthetic.db-wal"), b"pending").unwrap();
     let response = old.get("/api/summary", &[]);

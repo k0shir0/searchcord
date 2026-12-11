@@ -224,7 +224,7 @@ impl<C: Clock> App<C> {
                 let _profiles=app.profiles.exclusion().await;
                 app.writer.write(|store| {
                     let tx=store.connection_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                    for table in ["message_revisions","message_payloads","messages","message_history","name_values","stats_counts","scrape_cursors","channel_authors","guild_members","profile_details","profiles","authors","channels","guilds"] {tx.execute(&format!("DELETE FROM {table}"),[])?;}
+                    for table in ["message_revisions","message_payloads","messages","message_history","author_names","guild_author_names","name_values","stats_counts","scrape_cursors","channel_authors","guild_members","profile_details","profiles","authors","channels","guilds"] {tx.execute(&format!("DELETE FROM {table}"),[])?;}
                     tx.execute("DELETE FROM collection_jobs WHERE kind IN ('scrape','monitor')",[])?;tx.commit()?;Ok(Value::Null)
                 }).await.map_err(|_|http_error(503,"Could not clear the archive; retry when storage is available"))?;
                 let path=app.path.clone();blocking(move||clear_media(&path)).await.map_err(|_|http_error(503,"Archive rows cleared, but cached media could not be removed; retry clear to finish"))?;
@@ -271,6 +271,7 @@ impl<C: Clock> App<C> {
             )
             .await?;
         if response.status == 200 {
+            let observed_at = crate::storage::now();
             let payload = response.json()?;
             let saved = payload.clone();
             self.writer
@@ -282,6 +283,7 @@ impl<C: Clock> App<C> {
                             channel_name: row[1].as_str().unwrap_or(""),
                             guild_id: row[2].as_str(),
                             guild_name: row[3].as_str().unwrap_or(""),
+                            observed_at: Some(&observed_at),
                             ..Default::default()
                         },
                     )?;

@@ -19,6 +19,24 @@ fn fixture() -> (Harness, Vault) {
     );
     (h, v)
 }
+fn assert_reopen_requires_current_writer(h: &mut Harness, vault: &Vault) {
+    let previous = h.exchange(json!({"op": "init"}));
+    assert_eq!(previous["ok"], false, "{previous}");
+    assert!(
+        previous["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("newer storage format")),
+        "{previous}"
+    );
+    assert_eq!(
+        h.database()
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        searchcord_archive::COLLECTION_SCHEMA_VERSION
+    );
+    assert!(!initialize_with_vault(&h.archive(), vault).unwrap().migrated);
+}
+
 fn legacy(path: &Path) {
     let db = Connection::open(path).unwrap();
     db.execute_batch("CREATE TABLE messages(id TEXT PRIMARY KEY,channel_id TEXT,guild_id TEXT,author_id TEXT,content TEXT,timestamp TEXT,attachments TEXT,channel_name TEXT,guild_name TEXT,author_name TEXT)").unwrap();
@@ -194,8 +212,7 @@ fn native_legacy_upgrade_preserves_fields_credentials_and_sanitized_recovery() {
     assert_eq!(before["complete"], false);
     assert!(before["payload"].is_null());
     drop(db);
-    assert!(!initialize_with_vault(&h.archive(), &v).unwrap().migrated);
-    assert_eq!(h.init()["migrated"], false);
+    assert_reopen_requires_current_writer(&mut h, &v);
     let mut store = Store::open(h.archive()).unwrap();
     let message = json!({"id":ID.to_string(),"channel_id":"20","author":{"id":"30","username":"fixture"},"content":"new payload","unknown":{"kept":true}});
     store
@@ -267,7 +284,7 @@ fn native_history_upgrade_keeps_rowids_unknown_json_and_exact_timestamp_override
     );
     assert!(scalar(&db, "SELECT payload FROM profile_details").contains("nested"));
     drop(db);
-    assert_eq!(h.init()["migrated"], false);
+    assert_reopen_requires_current_writer(&mut h, &v);
 }
 #[test]
 fn native_startup_rejects_newer_unknown_and_lossy_formats_and_rolls_back_interruptions() {
@@ -422,7 +439,7 @@ fn native_startup_fills_old_metadata_columns_counts_and_reconstructs_timestamp_s
         2
     );
     drop(db);
-    assert_eq!(h.init()["migrated"], false);
+    assert_reopen_requires_current_writer(&mut h, &v);
 }
 #[test]
 fn native_credential_migration_merges_metadata_and_refuses_conflicts_without_recovery() {
@@ -556,5 +573,5 @@ fn native_name_id_compact_upgrade_reconstructs_exact_utc_timestamp_shapes() {
         0
     );
     drop(db);
-    assert_eq!(h.init()["migrated"], false);
+    assert_reopen_requires_current_writer(&mut h, &v);
 }

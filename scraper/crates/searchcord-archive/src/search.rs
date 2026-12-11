@@ -113,6 +113,20 @@ fn ids(db: &Connection, sql: &str, params: &[SqlValue]) -> rusqlite::Result<Vec<
         .query_map(params_from_iter(params), |r| r.get(0))?
         .collect()
 }
+/// Select the current author labels for search while supporting older archives.
+pub fn message_records_view(db: &Connection) -> rusqlite::Result<&'static str> {
+    let has_current_names = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='view' AND name='current_message_records')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    Ok(if has_current_names {
+        "current_message_records"
+    } else {
+        "message_records"
+    })
+}
+
 pub(crate) fn records(
     db: &Connection,
     keys: &[i64],
@@ -121,8 +135,13 @@ pub(crate) fn records(
     if keys.is_empty() {
         return Ok(vec![]);
     }
+    let view = if column == "id" {
+        message_records_view(db)?
+    } else {
+        "message_records"
+    };
     let sql = format!(
-        "SELECT * FROM message_records WHERE {column} IN ({}) ORDER BY {column} DESC",
+        "SELECT * FROM {view} WHERE {column} IN ({}) ORDER BY {column} DESC",
         vec!["?"; keys.len()].join(",")
     );
     db.prepare(&sql)?
