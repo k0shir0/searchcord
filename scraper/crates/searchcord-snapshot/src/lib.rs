@@ -213,8 +213,10 @@ fn build_inner(
     db.execute("ATTACH DATABASE ? AS source", [uri.as_str()])?;
     db.execute_batch("BEGIN")?;
     let version: i64 = db.query_row("PRAGMA source.user_version", [], |r| r.get(0))?;
-    if ![9, 10].contains(&version) {
-        return Err(invalid("Export needs a schema v9/v10 collection archive"));
+    if !searchcord_archive::READABLE_COLLECTION_SCHEMA_VERSIONS.contains(&version) {
+        return Err(invalid(
+            "Export needs a schema v9, v10 or v11 collection archive",
+        ));
     }
     let expected: u64 = db.query_row("SELECT COUNT(*) FROM source.messages", [], |r| r.get(0))?;
     let payloads = db

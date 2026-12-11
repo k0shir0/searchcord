@@ -881,7 +881,8 @@ pub fn counted_search(
             SqlValue::Integer(options.limit as i64),
             SqlValue::Integer(offset),
         ]);
-        let records = db.prepare(&format!("SELECT * FROM message_records WHERE id IN (SELECT id FROM messages {where_clause} ORDER BY id DESC LIMIT ? OFFSET ?) ORDER BY id DESC"))?
+        let view = searchcord_archive::search::message_records_view(&db)?;
+        let records = db.prepare(&format!("SELECT * FROM {view} WHERE id IN (SELECT id FROM messages {where_clause} ORDER BY id DESC LIMIT ? OFFSET ?) ORDER BY id DESC"))?
             .query_map(params_from_iter(&values),searchcord_archive::search::Record::from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut messages = Vec::with_capacity(records.len());
         for record in records {

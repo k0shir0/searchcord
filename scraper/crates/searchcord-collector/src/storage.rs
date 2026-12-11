@@ -90,9 +90,29 @@ pub(crate) fn observe_author(
     let Some(username) = nonempty(&user["username"]) else {
         return Ok(None);
     };
+    // A first partial observation after an upgrade can reuse the newest
+    // explicit display name (including a removal) from the archive.
     db.prepare_cached(
         "INSERT INTO author_names(user_id, username, global_name, observed_at)
-         VALUES (?1, ?2, ?3, ?4)
+         VALUES (?1, ?2, CASE
+             WHEN ?5 THEN ?3
+             WHEN NOT EXISTS (SELECT 1 FROM author_names WHERE user_id = ?1) THEN (
+                 SELECT name FROM (
+                     SELECT NULLIF(json_extract(payload.payload, '$.author.global_name'), '') AS name,
+                         payload.last_seen_at AS observed_at, 0 AS priority
+                     FROM authors previous JOIN message_payloads payload
+                       ON payload.message_id = CAST(previous.last_message_id AS INTEGER)
+                     WHERE previous.id = ?1
+                       AND json_type(payload.payload, '$.author.global_name') IN ('text', 'null')
+                     UNION ALL
+                     SELECT NULLIF(profile.global_name, ''), profile.fetched_at, 1
+                     FROM profiles profile LEFT JOIN profile_details details
+                       ON details.user_id = profile.user_id AND details.fetched_at = profile.fetched_at
+                     WHERE profile.user_id = ?1 AND (profile.global_name IS NOT NULL
+                        OR json_type(details.payload, '$.user.global_name') = 'null')
+                 ) ORDER BY julianday(observed_at) DESC, priority DESC LIMIT 1
+             )
+         END, ?4)
          ON CONFLICT(user_id) DO UPDATE SET username = excluded.username,
            global_name = CASE WHEN ?5 THEN excluded.global_name ELSE author_names.global_name END,
            observed_at = excluded.observed_at

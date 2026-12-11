@@ -1,4 +1,4 @@
--- Standard collection schema v10, matching storage.py. No credentials.
+-- Collection schema v11. No credentials.
 CREATE TABLE authors (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL,
                 last_message_id TEXT NOT NULL DEFAULT '0');
@@ -187,4 +187,4 @@ CREATE TRIGGER messages_stats_insert
                     ('hour',strftime('%H',((new.id >> 22)+1420070400000)/1000.0,'unixepoch'),1)
                 ON CONFLICT(kind,key) DO UPDATE SET count=count+1;
                 END;
-PRAGMA user_version=10;
+PRAGMA user_version=11;

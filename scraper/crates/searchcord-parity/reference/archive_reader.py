@@ -256,8 +256,8 @@ class Archive:
             db.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
             db.execute("BEGIN")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (9, 10, VERSION):
-                raise HTTPException(503, "This display app needs a schema v9/v10 archive or a verified search snapshot.")
+            if version not in (9, 10, 11, VERSION):
+                raise HTTPException(503, "This display app needs a schema v9, v10 or v11 archive or a verified search snapshot.")
             reader = _PackedReader(db) if version == VERSION else _StandardReader(db)
             yield db, reader
         except sqlite3.OperationalError as exc:

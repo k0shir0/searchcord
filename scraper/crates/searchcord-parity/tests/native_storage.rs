@@ -304,5 +304,5 @@ fn native_page_metadata_dedup_backfill_legacy_and_atomic_rollback() {
             [],
         )
         .unwrap();
-    assert_eq!(count(store.connection(), "PRAGMA user_version"), 10);
+    assert_eq!(count(store.connection(), "PRAGMA user_version"), 11);
 }
