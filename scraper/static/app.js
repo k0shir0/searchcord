@@ -42,6 +42,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initCounterSizing();
   initDialogFocus();
   boot();
+  connectDiscord({automatic: true});
 });
 
 function initCounterSizing() {
@@ -106,7 +107,7 @@ function initNav() {
     t.addEventListener('click', () => navigateView(t.dataset.view))
   );
   window.addEventListener('hashchange', () => switchView(location.hash.slice(1), false));
-  $('connectDiscord').addEventListener('click', connectDiscord);
+  $('connectDiscord').addEventListener('click', () => connectDiscord());
   $('collectionSearch').addEventListener('input', filterCollection);
   document.querySelectorAll('[data-source]').forEach(button => {
     button.addEventListener('click', () => switchSource(button.dataset.source));
@@ -239,14 +240,20 @@ async function refreshLiveStatus() {
   } catch (error) { $('liveMonitorList').textContent = `Could not load monitors: ${error.message}`; }
 }
 
-async function connectDiscord() {
+async function connectDiscord({automatic = false} = {}) {
   if (!collectionQueue.view().canLoadSources) return;
   const revision = S.accountRevision;
   $('connectDiscord').disabled = true;
   try {
     const v = await api('/api/token/validate');
     if (S.accountRevision !== revision) return;
-    if (!v.valid) { openSettings(); setTokenStatus('Paste your Discord token to connect.', 'fail'); return; }
+    if (!v.valid) {
+      if (!automatic) {
+        openSettings();
+        setTokenStatus('Paste your Discord token to connect.', 'fail');
+      }
+      return;
+    }
     $('connectionStatus').textContent = `Connected as ${v.username}`;
     await loadGuilds(revision);
   } catch (error) {

@@ -41,8 +41,8 @@ root to pull and rebuild the current branch. See the
 Collection requires a Discord token. Read the [use warning in the license](LICENSE)
 before collecting data. Get your discord token [here](https://gist.github.com/MarvNC/e601f3603df22f36ebd3102c501116c6) in the browser.
 
-1. Open **Settings**, name your Discord token and select **save & use token**.
-2. In **Scrape**, select **connect Discord**, queue channels or direct messages and select **start scraping**. Leave the message limit blank to collect full history. If you clear the queue, use **Undo** to restore it before making another queue change.
+1. Open **Settings**, name your Discord token and select **save & use token**. The collector reconnects with the selected token each time you open or reload it. If the connection fails, select **connect Discord** in **Scrape** to retry or choose another account in **Settings**.
+2. In **Scrape**, queue channels or direct messages and select **start scraping**. Leave the message limit blank to collect full history. If you clear the queue, use **Undo** to restore it before making another queue change.
 3. In **Browse**, focus the search field to reveal filters for server, channel, author and date. Click an author in the results to see their saved profile.
 
 Results appear while Searchcord counts matches in the background. In Browse and
