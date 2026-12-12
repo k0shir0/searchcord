@@ -904,17 +904,9 @@ async fn api<C: Clock>(
                 "attachment; filename=\"chatml_{}.jsonl\"",
                 export.channel_id
             );
-            let (tx, rx) = mpsc::channel(8);
-            tokio::task::spawn_blocking(move || {
-                let _ = export.stream(|line| {
-                    tx.blocking_send(Ok(Bytes::from(line)))
-                        .map_err(|_| "Export receiver disconnected".into())
-                });
-            });
-            let mut r = Response::new(Body::from_stream(ReceiverStream::new(
-                rx,
-                app.boundaries.streams.clone(),
-            )));
+            let mut r = Response::new(chatml_body(app.boundaries.streams.clone(), move |emit| {
+                export.stream(emit)
+            }));
             r.headers_mut()
                 .insert(header::CONTENT_TYPE, "application/x-ndjson".parse()?);
             r.headers_mut()
@@ -1230,7 +1222,29 @@ async fn api<C: Clock>(
     };
     Ok(json_response(200, result))
 }
+fn chatml_body(
+    control: Control,
+    produce: impl FnOnce(&mut dyn FnMut(String) -> Result<()>) -> Result<()> + Send + 'static,
+) -> Body {
+    let (tx, rx) = mpsc::channel(8);
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = produce(&mut |line| {
+            tx.blocking_send(Ok(Bytes::from(line)))
+                .map_err(|_| "Export receiver disconnected".into())
+        }) {
+            drop(tx.blocking_send(Err(std::io::Error::other(error))));
+        }
+    });
+    Body::from_stream(ReceiverStream::new(rx, control, StreamKind::ChatML))
+}
+
+enum StreamKind {
+    ChatML,
+    Events,
+}
 struct ReceiverStream {
+    kind: StreamKind,
+    done: bool,
     receiver: mpsc::Receiver<std::result::Result<Bytes, std::io::Error>>,
     stopped: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
@@ -1238,8 +1252,11 @@ impl ReceiverStream {
     fn new(
         receiver: mpsc::Receiver<std::result::Result<Bytes, std::io::Error>>,
         control: Control,
+        kind: StreamKind,
     ) -> Self {
         Self {
+            kind,
+            done: false,
             receiver,
             stopped: Box::pin(async move { control.stopped().await }),
         }
@@ -1248,9 +1265,19 @@ impl ReceiverStream {
 impl Stream for ReceiverStream {
     type Item = std::result::Result<Bytes, std::io::Error>;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.stopped.as_mut().poll(cx).is_ready() {
-            self.receiver.close();
+        if self.done {
             return Poll::Ready(None);
+        }
+        if self.stopped.as_mut().poll(cx).is_ready() {
+            self.done = true;
+            self.receiver.close();
+            return Poll::Ready(match self.kind {
+                StreamKind::ChatML => Some(Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "ChatML export interrupted by shutdown",
+                ))),
+                StreamKind::Events => None,
+            });
         }
         self.receiver.poll_recv(cx)
     }
@@ -1300,7 +1327,11 @@ fn sse(
             }
         }
     });
-    let mut r = Response::new(Body::from_stream(ReceiverStream::new(rx, body_control)));
+    let mut r = Response::new(Body::from_stream(ReceiverStream::new(
+        rx,
+        body_control,
+        StreamKind::Events,
+    )));
     r.headers_mut().insert(
         header::CONTENT_TYPE,
         "text/event-stream; charset=utf-8".parse().unwrap(),
@@ -1554,6 +1585,45 @@ async fn dispatch<C: Clock>(State(app): State<App<C>>, request: Request) -> Resp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn chatml_fails_after_a_valid_chunk() {
+        let body = chatml_body(Control::default(), |emit| {
+            emit("{}\n".into())?;
+            Err("SQLite read failed".into())
+        });
+        let mut stream = body.into_data_stream();
+        async fn next(
+            stream: &mut axum::body::BodyDataStream,
+        ) -> Option<std::result::Result<Bytes, axum::Error>> {
+            std::future::poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
+        }
+        assert_eq!(next(&mut stream).await.unwrap().unwrap(), "{}\n");
+        assert!(
+            next(&mut stream)
+                .await
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("SQLite read failed")
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_interrupts_chatml_and_ends_events_cleanly() {
+        let control = Control::default();
+        let (_sender, events) = broadcast::channel(1);
+        let response = sse(vec![], events, 25, EventStream::Live, control.clone());
+        let body = chatml_body(control.clone(), |emit| emit("{}\n".into()));
+        control.stop();
+        assert!(to_bytes(body, usize::MAX).await.is_err());
+        assert!(
+            to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[tokio::test]
     async fn lagged_scrape_progress_closes_before_forwarding_events_from_a_stale_queue() {

@@ -109,3 +109,60 @@ fn native_cli_preserves_flags_paths_reports_and_refusals() {
     assert_eq!(output.status.code(), Some(2));
     assert!(!fresh.exists());
 }
+
+#[test]
+fn missing_source_at_publication_leaves_destination_reusable() {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("source.db");
+    let dest = root.path().join("snapshot.db");
+    source(&input);
+    let result = searchcord_snapshot::publish_with_hooks(
+        &input,
+        &dest,
+        16,
+        |_, _| Ok(()),
+        |_| {
+            fs::remove_file(&input).unwrap();
+            Ok(())
+        },
+    );
+    assert!(result.is_err());
+    assert!(!input.exists());
+    assert!(!dest.exists());
+    assert!(!root.path().join("snapshot.db.building").exists());
+    source(&input);
+    searchcord_snapshot::build_snapshot(&input, &dest, 16).unwrap();
+    assert!(searchcord_snapshot::build_snapshot(&input, &dest, 16).is_err());
+}
+
+#[test]
+fn optional_output_failures_identify_the_published_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("source.db");
+    source(&input);
+    for (filename, output_name) in [("snapshot.db", "Report"), ("media", "Media export")] {
+        // A database named media occupies the cache path only after publication.
+        let dest = root.path().join(filename);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_searchcord-snapshot"));
+        cmd.arg(&input).arg(&dest);
+        if filename == "media" {
+            cmd.arg("--with-media");
+        } else {
+            cmd.arg("--report").arg(dest.join("report.json"));
+        }
+        let output = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(output_name), "{stderr}");
+        assert!(stderr.contains(&*dest.to_string_lossy()), "{stderr}");
+        let db = rusqlite::Connection::open_with_flags(
+            &dest,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let integrity: String = db
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+    }
+}
