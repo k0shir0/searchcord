@@ -75,17 +75,16 @@ pub fn publish_with_hooks(
     name.push(".building");
     let temporary = destination.with_file_name(name);
     let mut report = build_database_with_hook(&source, &temporary, block_rows, progress)?;
-    let mut cleanup = OwnedFiles {
+    let cleanup = OwnedFiles {
         directory: None,
         files: vec![temporary.clone()],
         armed: true,
     };
     before_publish(&destination)?;
-    fs::hard_link(&temporary, &destination)?;
-    fs::remove_file(&temporary)?;
-    cleanup.armed = false;
     let stamp = fs::metadata(&source)?;
     report.source_main_file_unchanged = source_stamp == (stamp.len(), stamp.modified()?);
+    fs::hard_link(&temporary, &destination)?;
+    drop(cleanup);
     report.build_seconds = format!("{:.2}", started.elapsed().as_secs_f64())
         .parse()
         .unwrap_or(0.0);
