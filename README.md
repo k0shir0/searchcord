@@ -104,6 +104,8 @@ the active token, Searchcord selects the first remaining token.
 
 ## Release timeline
 
+**First dataset release:** SearchCord’s first dataset will be released once the archive reaches 25 million messages.
+
 Searchcord versions have three parts. The first is for major changes, additions,
 or features. The second is for smaller features, large bug fixes, or design
 changes. The third is for small fixes, product and UI changes, or optimizations.
