@@ -76,11 +76,50 @@
     <div class="sg">
       <label class="sg-label">database</label>
       <p class="sg-hint" id="dbStats">—</p>
+      <button class="btn-ghost" id="openArchiveCompact" type="button" aria-haspopup="dialog">compact archive…</button>
       <button class="btn-danger" id="clearDb" aria-live="polite">Clear All Data</button>
     </div>
 
   </div>
 </aside>
+
+<dialog class="modal archive-compact" id="archiveCompactDialog" aria-labelledby="archiveCompactTitle">
+  <div class="modal-head archive-compact-head">
+    <h2 class="modal-title" id="archiveCompactTitle">Compact archive</h2>
+    <form method="dialog"><button class="sp-close" type="submit" autofocus>close</button></form>
+  </div>
+  <div class="modal-body">
+    <p class="queue-hint">Save a writable compact copy beside the current database.</p>
+    <dl class="archive-size-chart" aria-label="Archive database sizes">
+      <div>
+        <dt>Before</dt><dd id="archiveCompactBefore">—</dd>
+        <dd class="archive-size-track" aria-hidden="true"><span id="archiveCompactBeforeBar"></span></dd>
+      </div>
+      <div>
+        <dt>After</dt><dd id="archiveCompactAfter">Measured after compaction</dd>
+        <dd class="archive-size-track" aria-hidden="true"><span id="archiveCompactAfterBar"></span></dd>
+      </div>
+    </dl>
+    <p class="collection-status" id="archiveCompactStatus" role="status"></p>
+    <p class="queue-hint archive-compact-location" id="archiveCompactLocation" hidden>
+      Saved to <code id="archiveCompactPath"></code>
+    </p>
+    <div class="archive-compact-actions">
+      <button class="btn-mint" id="askArchiveCompact" type="button" aria-haspopup="dialog" disabled>create compact copy…</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog class="modal archive-compact archive-compact-confirm" id="archiveCompactConfirm" aria-labelledby="archiveCompactConfirmTitle" aria-describedby="archiveCompactConfirmHint">
+  <div class="modal-head"><h2 class="modal-title" id="archiveCompactConfirmTitle">Create compact copy?</h2></div>
+  <div class="modal-body">
+    <p class="queue-hint" id="archiveCompactConfirmHint">The copy requires a build that supports schema v12. Keep Searchcord running until it finishes.</p>
+    <form class="archive-compact-actions" method="dialog">
+      <button class="btn-ghost" type="submit" value="cancel" autofocus>cancel</button>
+      <button class="btn-mint" id="confirmArchiveCompact" type="button">confirm</button>
+    </form>
+  </div>
+</dialog>
 
 <div id="pageStage" class="page-stage">
 <p id="archiveStatus" class="archive-error" role="status" hidden></p>

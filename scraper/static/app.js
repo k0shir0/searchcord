@@ -271,6 +271,7 @@ function initSettings() {
   overlay.addEventListener('click', closeSettings);
   $('closeSettings').addEventListener('click', closeSettings);
   $('mediaDownloadMode').addEventListener('change', e => syncMediaSettings(e.currentTarget.value));
+  initArchiveCompaction();
   panel.addEventListener('keydown', e => {
     if (e.key === 'Escape') { e.preventDefault(); closeSettings(); }
     if (e.key === 'Tab') {
@@ -435,6 +436,91 @@ function initSettings() {
       if (activeView === 'stats') await loadStats(true);
     } catch (error) { $('dbStats').textContent = `Could not clear archive: ${error.message}`; }
     finally { clear.disabled = false; clear.textContent = 'Clear All Data'; }
+  });
+}
+
+function initArchiveCompaction() {
+  const dialog = $('archiveCompactDialog');
+  const confirmation = $('archiveCompactConfirm');
+  const create = $('askArchiveCompact');
+  const status = $('archiveCompactStatus');
+  let state;
+  let pending = false;
+  let poll;
+
+  function formatSize(bytes) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const unit = bytes ? Math.min(Math.floor(Math.log10(bytes) / 3), units.length - 1) : 0;
+    const size = bytes / 1000 ** unit;
+    return `${size.toLocaleString(undefined, {maximumFractionDigits: 2})} ${units[unit]}`;
+  }
+
+  function render() {
+    const {before_bytes: before, after_bytes: after, destination} = state;
+    const scale = Math.max(before, after ?? 0, 1);
+    $('archiveCompactBefore').textContent = formatSize(before);
+    $('archiveCompactAfter').textContent = after != null ? formatSize(after)
+      : state.supported === false ? 'Unavailable' : 'Measured after compaction';
+    $('archiveCompactBeforeBar').style.width = `${100 * before / scale}%`;
+    $('archiveCompactAfterBar').style.width = `${100 * (after ?? 0) / scale}%`;
+    $('archiveCompactPath').textContent = destination || '';
+    $('archiveCompactLocation').hidden = !destination;
+    create.textContent = destination ? 'create another copy…' : 'create compact copy…';
+
+    let message = '';
+    if (state.status === 'running') {
+      message = 'Creating and verifying the copy. You can close this dialog and check back.';
+    } else if (state.status === 'failed') {
+      message = `Could not create the copy. ${state.detail}`;
+    } else if (state.supported === false) {
+      message = 'Compaction is available for standard v11 archives.';
+    } else if (after != null) {
+      const difference = Math.abs(before - after);
+      const percent = (100 * difference / before).toLocaleString(undefined, {maximumFractionDigits: 1});
+      message = difference
+        ? `Copy is ${formatSize(difference)} (${percent}%) ${after < before ? 'smaller' : 'larger'}.`
+        : 'The copy and source are the same size.';
+    }
+    if (status.textContent !== message) status.textContent = message;
+  }
+
+  async function sync(start = false) {
+    if (pending) return;
+    clearTimeout(poll);
+    pending = true;
+    create.disabled = true;
+    if (start || !state) {
+      status.textContent = start ? 'Starting compaction…' : 'Reading archive size…';
+    }
+    try {
+      state = await api('/api/settings/compact', start ? {method: 'POST', body: {confirm: true}} : {});
+      render();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      pending = false;
+      create.disabled = !state || state.status === 'running' || state.supported === false;
+      if (dialog.open && state?.status === 'running') poll = setTimeout(sync, 1200);
+    }
+  }
+
+  for (const popup of [dialog, confirmation]) {
+    let pressedBackdrop = false;
+    popup.addEventListener('pointerdown', event => { pressedBackdrop = event.target === popup; });
+    popup.addEventListener('click', event => {
+      if (pressedBackdrop && event.target === popup) popup.close();
+    });
+  }
+  dialog.addEventListener('close', () => clearTimeout(poll));
+  $('openArchiveCompact').addEventListener('click', () => {
+    dialog.showModal();
+    sync();
+  });
+  create.addEventListener('click', () => confirmation.showModal());
+  $('confirmArchiveCompact').addEventListener('click', () => {
+    confirmation.close();
+    dialog.querySelector('[autofocus]').focus();
+    sync(true);
   });
 }
 

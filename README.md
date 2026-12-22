@@ -111,9 +111,10 @@ The default archive is in the **data** folder. Saved tokens are encrypted and
 stored separately. Keep archives private and share only data you are entitled
 to share.
 
-You can [create a smaller writable copy](scraper/deploy/native/README.md#compact-a-collection)
-of a v11 archive with `--compact-to`. The copy keeps message history and
-attachment links. Older builds cannot open the new format.
+Use **Settings → Database → Compact archive** to
+[create a writable compact copy](scraper/deploy/native/README.md#compact-a-collection)
+of a v11 archive and compare the database sizes. The copy keeps message history
+and attachment links. Older builds cannot open the new format.
 
 Use **Settings → Remove a saved token** to delete one credential. If you remove
 the active token, Searchcord selects the first remaining token.

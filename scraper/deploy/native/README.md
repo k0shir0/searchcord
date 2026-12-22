@@ -98,11 +98,18 @@ during transfer. Retry the export once the collector can read the archive.
 
 ## Compact a collection
 
-Use `--compact-to` to create a writable v12 database from a v11 collection.
+Open **Settings → Database → Compact archive**, then confirm **Create compact
+copy**. Searchcord creates a writable v12 database beside the current v11 file.
+When the copy is ready, the dialog shows the measured sizes and the new path.
+Keep Searchcord running and leave space for the copy and temporary index files.
+Pause collection first if you want the copy to include all of your latest work.
+
 The converter preserves message IDs, full payloads, edit history, deletion
 records, attachment links, profiles, and scrape progress. It rebuilds the
 search index and checks the new file against the source. The original stays
 in place.
+
+Use `--compact-to` to choose a destination from the command line.
 
 1. Pause collection and close Searchcord so the copy includes your latest work.
 2. Choose a new filename in an existing directory with room for the copy

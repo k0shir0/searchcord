@@ -2,7 +2,7 @@
 use crate::{
     PageContext, Result,
     accounts::Accounts,
-    analytics,
+    analytics, compact,
     discord::{Discord, Request as DiscordRequest},
     discovery::{Discovery, HttpError, http_error},
     dm_cleanup::DmCleanup,
@@ -50,7 +50,28 @@ struct Boundaries {
     closed: AtomicBool,
     instance: String,
     streams: Control,
+    compaction: Mutex<Compaction>,
 }
+
+#[derive(Default, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum Compaction {
+    #[default]
+    Idle,
+    Running {
+        before_bytes: u64,
+    },
+    Complete {
+        before_bytes: u64,
+        after_bytes: u64,
+        destination: String,
+    },
+    Failed {
+        before_bytes: u64,
+        detail: String,
+    },
+}
+
 pub struct App<C: Clock> {
     pub path: PathBuf,
     pub writer: Writer,
@@ -153,6 +174,7 @@ impl<C: Clock> App<C> {
                 closed: AtomicBool::new(false),
                 instance: new_id()?.replace('-', ""),
                 streams: Control::default(),
+                compaction: Mutex::default(),
             }),
         })
     }
@@ -222,6 +244,9 @@ impl<C: Clock> App<C> {
         tokio::spawn(async move {
             let _admission=app.boundaries.admission.lock().await;
             app.available()?;
+            if !tokens && matches!(*app.boundaries.compaction.lock().await, Compaction::Running { .. }) {
+                return Err(http_error(409, "Wait for archive compaction to finish before clearing the archive"));
+            }
             let active=!app.scrapes.active().await.is_empty() || !app.monitor.status().await["channels"].as_array().is_none_or(Vec::is_empty);
             if active || if tokens {app.dm.has_jobs().await} else {app.dm.has_running().await} {
                 return Err(http_error(409,if tokens {"Stop scrapes, DM cleanup and live monitors before removing tokens"} else {"Stop active and paused scrapes, live monitors and DM cleanup before clearing the archive"}));
@@ -251,6 +276,54 @@ impl<C: Clock> App<C> {
                 Ok(json!({"ok":true}))
             }
         }).await?
+    }
+    async fn compaction_status(&self) -> Result<Value> {
+        let state = self.boundaries.compaction.lock().await;
+        if !matches!(*state, Compaction::Idle) {
+            return Ok(serde_json::to_value(&*state)?);
+        }
+        let path = self.path.clone();
+        let (before_bytes, supported) = blocking(move || compact::preview(&path)).await?;
+        Ok(json!({"status": "idle", "before_bytes": before_bytes, "supported": supported}))
+    }
+    async fn start_compaction(&self) -> Result<Value> {
+        let _admission = self.boundaries.admission.lock().await;
+        self.available()?;
+        let mut state = self.boundaries.compaction.lock().await;
+        if matches!(*state, Compaction::Running { .. }) {
+            return Err(http_error(409, "Archive compaction is already running"));
+        }
+        let path = self.path.clone();
+        let (before_bytes, supported) = blocking(move || compact::preview(&path)).await?;
+        if !supported {
+            return Err(http_error(
+                409,
+                "Compaction requires a standard v11 archive",
+            ));
+        }
+        *state = Compaction::Running { before_bytes };
+        let path = self.path.clone();
+        let boundaries = self.boundaries.clone();
+        tokio::spawn(async move {
+            let result = blocking(move || {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S%.3f");
+                let destination = path.with_file_name(format!("{stem}-compact-{stamp}.sqlite"));
+                let report = compact::copy_with_sizes(&path, &destination)?;
+                Ok(Compaction::Complete {
+                    before_bytes: report.before_bytes,
+                    after_bytes: report.after_bytes,
+                    destination: destination.display().to_string(),
+                })
+            })
+            .await;
+            *boundaries.compaction.lock().await =
+                result.unwrap_or_else(|error| Compaction::Failed {
+                    before_bytes,
+                    detail: error.to_string(),
+                });
+        });
+        Ok(serde_json::to_value(&*state)?)
     }
     async fn archive(&self, id: i64, after: i64, limit: usize) -> Result<Value> {
         if id < 1 {
@@ -702,7 +775,10 @@ fn api_method(path: &str) -> Option<&'static str> {
         | "/api/search/filters"
         | "/api/search/authors"
         | "/api/invites/status" => "GET",
-        "/api/settings" | "/api/settings/media" | "/api/profile-backfill" => "GET,POST",
+        "/api/settings"
+        | "/api/settings/media"
+        | "/api/settings/compact"
+        | "/api/profile-backfill" => "GET,POST",
         "/api/settings/tokens" | "/api/messages" => "DELETE",
         "/api/scrape/start"
         | "/api/dm-clear/start"
@@ -812,6 +888,16 @@ async fn api<C: Clock>(
                     Ok(json!({"mode":mode,"locked":false}))
                 })
                 .await?
+        }
+        "/api/settings/compact" if method == Method::GET => app.compaction_status().await?,
+        "/api/settings/compact" => {
+            let mut input = body(request).await?;
+            let confirmed = input.boolean("confirm", false);
+            input.finish()?;
+            if !confirmed {
+                return Err(http_error(400, "Confirm creating a compact copy"));
+            }
+            return Ok(json_response(202, app.start_compaction().await?));
         }
         "/api/settings" if method == Method::GET => app.accounts.settings().await?,
         "/api/settings" => {
