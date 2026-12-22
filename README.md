@@ -115,6 +115,8 @@ Use **Settings → Database → Compact archive** to
 [create a writable compact copy](scraper/deploy/native/README.md#compact-a-collection)
 of a v11 archive and compare the database sizes. The copy keeps message history
 and attachment links. Older builds cannot open the new format.
+Select **Database** in Settings or the saved copy's path to show the file in
+your file manager.
 
 Use **Settings → Remove a saved token** to delete one credential. If you remove
 the active token, Searchcord selects the first remaining token.

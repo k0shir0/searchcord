@@ -58,6 +58,10 @@ button.invite-name:focus-visible { outline: 1px solid currentColor; outline-offs
 input:not([type="checkbox"]):focus-visible, textarea:focus-visible { outline: none; }
 input[type="checkbox"]:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .token-row input:focus, .export-field input:focus, .export-field textarea:focus { border-color: var(--border2); }
+.database-link { padding: 0; background: none; border: 0; color: var(--ice); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.database-link:is(:hover, :focus-visible) { color: var(--cool-accent); }
+.database-link[aria-disabled="true"] { cursor: progress; }
+.sg > .database-link { display: inline-flex; align-self: flex-start; align-items: center; gap: 6px; min-height: 26px; }
 .sg > input, .sg > select { min-height: 42px; width: 100%; padding: 9px 10px; border: 1px solid var(--border2); border-radius: 0; background: var(--paper-deep); color: var(--ink); }
 .sg > input:focus { border-color: var(--border2); }
 .sg > input::placeholder { color: var(--ink-soft); }
@@ -174,21 +178,37 @@ button:disabled { cursor: default; opacity: .45; }
 .modal { max-height: 85vh; overflow: auto; }
 .modal-head, .sp-head { padding: 22px; background: #06172f; }
 .modal-title, .sp-title { font-family: var(--display); font-size: 21px; color: var(--ink); letter-spacing: 0; }
-.archive-compact { margin: auto; padding: 0; color: var(--ink); }
-.archive-compact::backdrop { background: rgb(0 0 0 / 42%); }
+.archive-compact {
+  margin: auto;
+  padding: 0;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--panel) 94%, var(--ink));
+  border: 1px solid color-mix(in srgb, var(--ice) 47%, var(--rule));
+  box-shadow: 0 20px 54px rgb(0 0 0 / 47%);
+}
+.archive-compact::backdrop { background: rgb(0 0 0 / 72%); backdrop-filter: blur(3px); }
 .archive-compact-confirm { width: 390px; }
-.archive-compact-confirm::backdrop { background: rgb(0 0 0 / 20%); }
+.archive-compact-confirm::backdrop { background: rgb(0 0 0 / 24%); backdrop-filter: none; }
 body:has(#archiveCompactDialog[open]) .overlay.visible { opacity: 0; }
+.archive-compact .modal-head { padding: 12px 18px; background: transparent; }
+.archive-compact .modal-title { margin: 0; font-size: 19px; line-height: 1.25; }
+.archive-compact .modal-body { gap: 12px; padding: 15px 18px 18px; }
 .archive-compact-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.archive-size-chart { display: grid; gap: 14px; margin: 0; padding: 16px; border: 1px solid var(--rule); background: var(--paper); }
+.archive-compact-comparison { display: grid; gap: 8px; }
+.archive-compact-savings { margin: 0; color: var(--cool-accent); font-family: var(--display); font-weight: 800; font-size: clamp(28px, 6vw, 40px); line-height: 1.1; }
+.archive-compact-savings.no-savings { color: var(--ink); }
+.archive-size-chart { display: grid; gap: 10px; margin: 0; padding: 12px; border: 1px solid var(--rule); background: var(--paper); }
 .archive-size-chart > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; align-items: baseline; }
 .archive-size-chart dt { color: var(--ice); font-size: 12px; }
 .archive-size-chart dd { margin: 0; color: var(--ink); font-size: 13px; text-align: end; font-variant-numeric: tabular-nums; }
 .archive-size-track { grid-column: 1 / -1; height: 12px; background: var(--input-fill); }
 .archive-size-track span { display: block; width: 0; height: 100%; background: var(--nav-blue); }
 #archiveCompactAfterBar { background: var(--cool-accent); }
-.archive-compact .queue-hint { color: var(--ink-soft); font-size: 13px; }
-.archive-compact-location { overflow-wrap: anywhere; }
+.archive-compact .queue-hint { margin: 0; color: var(--ink-soft); font-size: 13px; }
+.archive-compact-location { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; color: var(--ink-soft); font-size: 11px; }
+.archive-copy-link { max-width: 100%; overflow-wrap: anywhere; text-align: start; color: inherit; font: inherit; }
+.archive-path-copy { display: grid; place-items: center; width: 36px; min-height: 36px; padding: 0; color: var(--ink-soft); }
+.archive-path-copy:is(:hover, :focus-visible) { background: transparent; border-color: var(--cool-accent); color: var(--cool-accent); }
 .archive-compact-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .persona-item { border-radius: 0; min-height: 44px; text-align: left; }
 .site-footer { margin-bottom: 0; }

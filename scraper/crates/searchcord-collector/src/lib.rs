@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod analytics;
 pub mod compact;
 pub mod credentials;
+mod desktop;
 pub mod discord;
 pub mod discovery;
 pub mod dm_cleanup;

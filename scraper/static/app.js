@@ -271,6 +271,7 @@ function initSettings() {
   overlay.addEventListener('click', closeSettings);
   $('closeSettings').addEventListener('click', closeSettings);
   $('mediaDownloadMode').addEventListener('change', e => syncMediaSettings(e.currentTarget.value));
+  initDatabaseLink('revealDb', 'revealDbStatus');
   initArchiveCompaction();
   panel.addEventListener('keydown', e => {
     if (e.key === 'Escape') { e.preventDefault(); closeSettings(); }
@@ -439,14 +440,43 @@ function initSettings() {
   });
 }
 
+function initDatabaseLink(id, statusId, copy = false) {
+  const link = $(id);
+  const status = $(statusId);
+  link.addEventListener('click', async () => {
+    if (link.getAttribute('aria-disabled') === 'true') return;
+    link.setAttribute('aria-disabled', 'true');
+    status.textContent = '';
+    try {
+      await api('/api/database/reveal', {method: 'POST', body: copy ? {copy: link.textContent} : {}});
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      link.removeAttribute('aria-disabled');
+    }
+  });
+}
+
 function initArchiveCompaction() {
   const dialog = $('archiveCompactDialog');
   const confirmation = $('archiveCompactConfirm');
   const create = $('askArchiveCompact');
   const status = $('archiveCompactStatus');
+  const savings = $('archiveCompactSavings');
+  const path = $('archiveCompactPath');
+  const pathStatus = $('archiveCompactRevealStatus');
   let state;
   let pending = false;
   let poll;
+  initDatabaseLink('archiveCompactPath', 'archiveCompactRevealStatus', true);
+  $('copyArchiveCompactPath').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(path.textContent);
+      pathStatus.textContent = 'File path copied.';
+    } catch {
+      pathStatus.textContent = 'Could not copy the file path.';
+    }
+  });
 
   function formatSize(bytes) {
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -463,8 +493,10 @@ function initArchiveCompaction() {
       : state.supported === false ? 'Unavailable' : 'Measured after compaction';
     $('archiveCompactBeforeBar').style.width = `${100 * before / scale}%`;
     $('archiveCompactAfterBar').style.width = `${100 * (after ?? 0) / scale}%`;
-    $('archiveCompactPath').textContent = destination || '';
+    path.textContent = destination || '';
     $('archiveCompactLocation').hidden = !destination;
+    pathStatus.textContent = '';
+    savings.hidden = after == null;
     create.textContent = destination ? 'create another copy…' : 'create compact copy…';
 
     let message = '';
@@ -477,9 +509,10 @@ function initArchiveCompaction() {
     } else if (after != null) {
       const difference = Math.abs(before - after);
       const percent = (100 * difference / before).toLocaleString(undefined, {maximumFractionDigits: 1});
-      message = difference
-        ? `Copy is ${formatSize(difference)} (${percent}%) ${after < before ? 'smaller' : 'larger'}.`
-        : 'The copy and source are the same size.';
+      const smaller = after < before;
+      savings.classList.toggle('no-savings', !smaller);
+      savings.textContent = difference ? `${percent}% ${smaller ? 'smaller' : 'larger'}` : 'Same size';
+      if (difference) message = `${formatSize(difference)} ${smaller ? 'saved' : 'added'}.`;
     }
     if (status.textContent !== message) status.textContent = message;
   }
@@ -663,6 +696,7 @@ function openSettings() {
   loadDbStats();
 }
 function closeSettings() {
+  $('revealDbStatus').textContent = '';
   $('savedTokenRemoval').open = false;
   $('clearTokens').classList.remove('pending-confirm');
   if (!$('clearTokens').disabled) $('clearTokens').textContent = 'remove all saved tokens';

@@ -74,7 +74,13 @@
     </div>
 
     <div class="sg">
-      <label class="sg-label">database</label>
+      <button class="sg-label database-link" id="revealDb" type="button" title="Show database in folder" aria-label="Show database in folder">
+        database
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+          <path d="M3 19V5h7l2 3h9v3M3 19l3-8h16l-3 8Z"/>
+        </svg>
+      </button>
+      <p class="collection-status" id="revealDbStatus" role="status"></p>
       <p class="sg-hint" id="dbStats">—</p>
       <button class="btn-ghost" id="openArchiveCompact" type="button" aria-haspopup="dialog">compact archive…</button>
       <button class="btn-danger" id="clearDb" aria-live="polite">Clear All Data</button>
@@ -90,20 +96,32 @@
   </div>
   <div class="modal-body">
     <p class="queue-hint">Save a writable compact copy beside the current database.</p>
-    <dl class="archive-size-chart" aria-label="Archive database sizes">
+    <div class="archive-compact-comparison">
+      <p class="archive-compact-savings" id="archiveCompactSavings" role="status" hidden></p>
+      <dl class="archive-size-chart" aria-label="Archive database sizes">
+        <div>
+          <dt>Before</dt><dd id="archiveCompactBefore">—</dd>
+          <dd class="archive-size-track" aria-hidden="true"><span id="archiveCompactBeforeBar"></span></dd>
+        </div>
+        <div>
+          <dt>After</dt><dd id="archiveCompactAfter">Measured after compaction</dd>
+          <dd class="archive-size-track" aria-hidden="true"><span id="archiveCompactAfterBar"></span></dd>
+        </div>
+      </dl>
+      <p class="collection-status" id="archiveCompactStatus" role="status"></p>
+    </div>
+    <div class="archive-compact-location" id="archiveCompactLocation" hidden>
       <div>
-        <dt>Before</dt><dd id="archiveCompactBefore">—</dd>
-        <dd class="archive-size-track" aria-hidden="true"><span id="archiveCompactBeforeBar"></span></dd>
+        <p>Saved to</p>
+        <code><button class="database-link archive-copy-link" id="archiveCompactPath" type="button" title="Show compact copy in folder"></button></code>
       </div>
-      <div>
-        <dt>After</dt><dd id="archiveCompactAfter">Measured after compaction</dd>
-        <dd class="archive-size-track" aria-hidden="true"><span id="archiveCompactAfterBar"></span></dd>
-      </div>
-    </dl>
-    <p class="collection-status" id="archiveCompactStatus" role="status"></p>
-    <p class="queue-hint archive-compact-location" id="archiveCompactLocation" hidden>
-      Saved to <code id="archiveCompactPath"></code>
-    </p>
+      <button class="btn-ghost archive-path-copy" id="copyArchiveCompactPath" type="button" title="Copy file path" aria-label="Copy file path">
+        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+          <rect x="8" y="8" width="12" height="12" rx="1"/><path d="M16 5V4H4v12h1"/>
+        </svg>
+      </button>
+    </div>
+    <p class="collection-status" id="archiveCompactRevealStatus" role="status"></p>
     <div class="archive-compact-actions">
       <button class="btn-mint" id="askArchiveCompact" type="button" aria-haspopup="dialog" disabled>create compact copy…</button>
     </div>
@@ -157,7 +175,7 @@
             <h2>What are you looking for?</h2>
             <form class="query-form" id="queryForm">
               <label for="searchInput">Search messages</label>
-              <input id="searchInput" type="search" placeholder="try “release notes”" aria-keyshortcuts="/" aria-controls="filterTray" aria-expanded="false">
+              <input id="searchInput" type="search" autocomplete="off" placeholder="try “release notes”" aria-keyshortcuts="/" aria-controls="filterTray" aria-expanded="false">
               <button id="searchBtn" type="submit">search</button>
             </form>
           </div>
@@ -166,8 +184,8 @@
               <label>server<input id="fGuild" name="server" type="text" list="dl-guilds" autocomplete="off" placeholder="server name"></label>
               <label>channel<input id="fChannel" name="channel" type="text" list="dl-channels" autocomplete="off" placeholder="channel name"></label>
               <label>author<input id="fUser" name="author" type="text" list="dl-users" autocomplete="off" placeholder="user name"></label>
-              <label>from<input id="fDateFrom" name="from" type="date" title="From date (UTC)"></label>
-              <label>to<input id="fDateTo" name="to" type="date" title="To date (UTC, inclusive)"></label>
+              <label>from<input id="fDateFrom" name="from" type="date" autocomplete="off" title="From date (UTC)"></label>
+              <label>to<input id="fDateTo" name="to" type="date" autocomplete="off" title="To date (UTC, inclusive)"></label>
               <button type="reset">clear filters</button>
               <datalist id="dl-guilds"></datalist>
               <datalist id="dl-channels"></datalist>
@@ -200,7 +218,7 @@
     <section class="invite-panel collection-panel" aria-labelledby="inviteTitle">
       <div class="panel-heading"><h3 id="inviteTitle">Join servers</h3><span class="invite-cadence">one join every 30 seconds</span></div>
       <form id="inviteForm" class="invite-form">
-        <label for="inviteInput">Invite links or codes<textarea id="inviteInput" rows="2" required maxlength="50000" placeholder="discord.gg/example, https://discord.com/invite/example, or an invite code" aria-describedby="inviteHint inviteStatus" spellcheck="false"></textarea></label>
+        <label for="inviteInput">Invite links or codes<textarea id="inviteInput" rows="2" required maxlength="50000" autocomplete="off" placeholder="discord.gg/example, https://discord.com/invite/example, or an invite code" aria-describedby="inviteHint inviteStatus" spellcheck="false"></textarea></label>
         <div class="invite-actions"><button class="btn-mint" id="startInvites" type="submit">join servers</button><button class="btn-ghost" id="stopInvites" type="button" hidden>stop joining</button></div>
       </form>
       <p class="queue-hint" id="inviteHint">Separate invites with spaces, commas, or new lines. Uses the selected account when started; duplicate codes are skipped.</p>
@@ -222,7 +240,7 @@
     <section class="queue-bar" id="queueBar" aria-label="Collection queue"><div class="qb-left"><h3 class="qb-label">Collection queue</h3><span class="qb-count" id="queueCount">0</span></div><div class="qb-chips" id="queueChips"></div>
       <div class="queue-undo" id="queueUndo" hidden><p role="status" id="queueUndoStatus"></p><button type="button" class="btn-ghost" id="undoClearQueue">Undo</button></div>
       <div class="queue-controls" data-scrape-setup hidden>
-        <label class="qb-limit">Messages per channel<input type="number" id="scrapeLimit" placeholder="all history" min="0" step="100"></label>
+        <label class="qb-limit">Messages per channel<input type="number" id="scrapeLimit" autocomplete="off" placeholder="all history" min="0" step="100"></label>
         <button class="btn-ghost queue-icon-button" id="harvestProfiles" type="button" aria-pressed="false" aria-describedby="harvestProfilesHint">
           <svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round">
             <path d="M13.5 7.5H16l2 2.5h2a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-4.5"/>
@@ -302,7 +320,7 @@
 
       <div class="export-field">
         <label for="exportSystemPrompt">system prompt (optional override)</label>
-        <textarea id="exportSystemPrompt" placeholder="You are {target}. You are texting {other}. Respond in your natural texting style."></textarea>
+        <textarea id="exportSystemPrompt" autocomplete="off" placeholder="You are {target}. You are texting {other}. Respond in your natural texting style."></textarea>
         <div class="sg-hint">Use <code>{target}</code> and <code>{other}</code> as placeholders.</div>
       </div>
     </div>
