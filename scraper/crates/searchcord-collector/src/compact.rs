@@ -1,7 +1,7 @@
 //! Explicit creation of a writable compact copy. Existing collections keep
 //! their layout. Every saved page owns its blocks and commits them with its cursor.
 use crate::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use searchcord_archive::payload;
 use std::path::Path;
 
@@ -185,9 +185,32 @@ impl<'db> Batch<'db> {
     }
 }
 
+pub fn copy(source: &Path, destination: &Path) -> Result<u64> {
+    Ok(copy_with_sizes(source, destination)?.messages)
+}
+
+pub(crate) struct CopyReport {
+    pub(crate) messages: u64,
+    pub(crate) before_bytes: u64,
+    pub(crate) after_bytes: u64,
+}
+
+pub(crate) fn preview(source: &Path) -> Result<(u64, bool)> {
+    let mut db = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let tx = db.transaction()?;
+    let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+    Ok((database_bytes(&tx, "main")?, version == 11))
+}
+
+fn database_bytes(db: &Connection, schema: &str) -> Result<u64> {
+    let pages = db.pragma_query_value(Some(schema), "page_count", |row| row.get::<_, u64>(0))?;
+    let page_size = db.pragma_query_value(Some(schema), "page_size", |row| row.get::<_, u64>(0))?;
+    Ok(pages * page_size)
+}
+
 /// Build beside the requested destination. Never replace an existing file or
 /// change the source. SQLite's read transaction includes committed WAL frames.
-pub fn copy(source: &Path, destination: &Path) -> Result<u64> {
+pub(crate) fn copy_with_sizes(source: &Path, destination: &Path) -> Result<CopyReport> {
     let source = source.canonicalize()?;
     if !source.is_file() || destination.try_exists()? {
         return Err("Use an existing archive and a new output file".into());
@@ -215,14 +238,19 @@ pub fn copy(source: &Path, destination: &Path) -> Result<u64> {
         .prefix(".compact-")
         .suffix(".sqlite")
         .tempfile_in(parent)?;
-    let messages = {
+    let (messages, before_bytes) = {
         let mut db = Connection::open(out.path())?;
         db.execute("ATTACH DATABASE ? AS original", [uri.as_str()])?;
         convert(&mut db)?
     };
     out.as_file().sync_all()?;
+    let after_bytes = out.as_file().metadata()?.len();
     out.persist_noclobber(destination).map_err(|e| e.error)?;
-    Ok(messages)
+    Ok(CopyReport {
+        messages,
+        before_bytes,
+        after_bytes,
+    })
 }
 
 fn copy_metadata(db: &Connection) -> Result<()> {
@@ -430,7 +458,7 @@ fn verify_rows(db: &Connection, fields: &str, table: &str, key: &str) -> Result<
     }
 }
 
-pub(crate) fn convert(db: &mut Connection) -> Result<u64> {
+fn convert(db: &mut Connection) -> Result<(u64, u64)> {
     payload::install_reader(db)?;
     db.execute_batch("PRAGMA main.journal_mode=DELETE; PRAGMA main.cache_size=-65536;")?;
     let tx = db.transaction()?;
@@ -438,6 +466,7 @@ pub(crate) fn convert(db: &mut Connection) -> Result<u64> {
     if version != searchcord_archive::COLLECTION_SCHEMA_VERSION || version != 11 {
         return Err("Compaction requires a standard schema v11 collection archive".into());
     }
+    let before_bytes = database_bytes(&tx, "original")?;
     let legacy:bool=tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM original.settings WHERE key='token' AND coalesce(value,'')<>'')",
         [],|r|r.get(0))?;
@@ -536,5 +565,5 @@ pub(crate) fn convert(db: &mut Connection) -> Result<u64> {
         return Err("The compact output failed SQLite verification".into());
     }
     tx.commit()?;
-    Ok(count)
+    Ok((count, before_bytes))
 }

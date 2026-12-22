@@ -51,7 +51,7 @@
         <h2 id="searchTitle">What are you looking for?</h2>
         <form class="query-form" id="searchForm" role="search" autocomplete="off">
           <label for="searchInput">Search messages</label>
-          <input id="searchInput" type="search" maxlength="200" aria-describedby="searchError" list="profileOptions" placeholder="try “release notes”" aria-keyshortcuts="/" aria-controls="filterTray" aria-expanded="false">
+          <input id="searchInput" type="search" autocomplete="off" maxlength="200" aria-describedby="searchError" list="profileOptions" placeholder="try “release notes”" aria-keyshortcuts="/" aria-controls="filterTray" aria-expanded="false">
           <button id="searchBtn" type="submit">search</button>
         </form>
         <datalist id="profileOptions"></datalist>
@@ -61,8 +61,8 @@
           <label>server<input id="guild" data-kind="server" data-param="guild_id" type="text" list="guildOptions" autocomplete="off" placeholder="server name"></label>
           <label>channel<input id="channel" data-kind="channel" data-param="channel_id" type="text" list="channelOptions" autocomplete="off" placeholder="channel name"></label>
           <label>author<input id="author" data-kind="author" data-param="author_id" type="text" list="authorOptions" autocomplete="off" placeholder="user name"></label>
-          <label>from<input id="dateFrom" name="date_from" type="date" title="From date (UTC)"></label>
-          <label>to<input id="dateTo" name="date_to" type="date" title="To date (UTC, inclusive)"></label>
+          <label>from<input id="dateFrom" name="date_from" type="date" autocomplete="off" title="From date (UTC)"></label>
+          <label>to<input id="dateTo" name="date_to" type="date" autocomplete="off" title="To date (UTC, inclusive)"></label>
           <button type="reset">clear filters</button>
           <datalist id="guildOptions"></datalist>
           <datalist id="channelOptions"></datalist>
@@ -80,7 +80,7 @@
     </section>
     <section id="results" class="results" aria-labelledby="resultsTitle" hidden>
       <div class="results-heading"><h2 id="resultsTitle" tabindex="-1">Results</h2><button id="profileSearchToggle" class="profile-message-search" type="button" aria-label="Search this user's messages" aria-controls="profileMessageForm" aria-expanded="false" hidden><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg></button><p class="search-status" id="resultStatus" role="status" aria-live="polite"></p>
-        <form id="profileMessageForm" class="profile-message-form" aria-label="Profile messages" hidden><label class="sr-only" for="profileMessageQuery">Search this user's messages</label><input id="profileMessageQuery" type="search" enterkeyhint="search" placeholder="Search messages, then press Enter" maxlength="200"></form>
+        <form id="profileMessageForm" class="profile-message-form" aria-label="Profile messages" hidden><label class="sr-only" for="profileMessageQuery">Search this user's messages</label><input id="profileMessageQuery" type="search" autocomplete="off" enterkeyhint="search" placeholder="Search messages, then press Enter" maxlength="200"></form>
       </div>
       <div id="resultBody" aria-busy="false">
         <div class="result-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>

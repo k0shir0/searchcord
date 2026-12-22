@@ -552,7 +552,7 @@ body {
 .overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0,0,0,.65);
+  background: rgba(0,0,0,.75);
   backdrop-filter: blur(3px);
   z-index: 98;
   opacity: 0;

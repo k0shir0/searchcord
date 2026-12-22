@@ -43,6 +43,7 @@ class SearchPages {
     input.className = 'page-control';
     input.style.inlineSize = button.style.inlineSize;
     input.type = 'text';
+    input.autocomplete = 'off';
     input.inputMode = 'numeric';
     input.placeholder = '…';
     input.setAttribute('aria-label', `Page number, ${range}`);

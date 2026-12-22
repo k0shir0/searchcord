@@ -271,6 +271,8 @@ function initSettings() {
   overlay.addEventListener('click', closeSettings);
   $('closeSettings').addEventListener('click', closeSettings);
   $('mediaDownloadMode').addEventListener('change', e => syncMediaSettings(e.currentTarget.value));
+  initDatabaseLink('revealDb', 'revealDbStatus');
+  initArchiveCompaction();
   panel.addEventListener('keydown', e => {
     if (e.key === 'Escape') { e.preventDefault(); closeSettings(); }
     if (e.key === 'Tab') {
@@ -438,6 +440,150 @@ function initSettings() {
   });
 }
 
+function initDatabaseLink(id, statusId, copy = false) {
+  const link = $(id);
+  const status = $(statusId);
+  async function reveal() {
+    if (link.getAttribute('aria-disabled') === 'true') return;
+    link.setAttribute('aria-disabled', 'true');
+    status.textContent = '';
+    try {
+      await api('/api/database/reveal', {method: 'POST', body: copy ? {copy: link.textContent} : {}});
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      link.removeAttribute('aria-disabled');
+    }
+  }
+  if (!copy) {
+    link.addEventListener('click', reveal);
+    return;
+  }
+
+  let revealTimer;
+  const cancelReveal = () => clearTimeout(revealTimer);
+  async function copyPath() {
+    cancelReveal();
+    try {
+      await navigator.clipboard.writeText(link.textContent);
+      status.textContent = 'File path copied.';
+    } catch {
+      status.textContent = 'Could not copy the file path.';
+    }
+  }
+
+  link.addEventListener('click', event => {
+    cancelReveal();
+    if (event.detail === 0) reveal();
+    if (event.detail !== 1) return;
+    const path = link.textContent;
+    // Give a second click time to cancel the Explorer action.
+    revealTimer = setTimeout(() => {
+      if (link.textContent === path) reveal();
+    }, 500);
+  });
+  link.addEventListener('dblclick', copyPath);
+  link.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c') {
+      event.preventDefault();
+      copyPath();
+    }
+  });
+  link.closest('dialog').addEventListener('close', cancelReveal);
+}
+
+function initArchiveCompaction() {
+  const dialog = $('archiveCompactDialog');
+  const confirmation = $('archiveCompactConfirm');
+  const create = $('askArchiveCompact');
+  const status = $('archiveCompactStatus');
+  const savings = $('archiveCompactSavings');
+  const path = $('archiveCompactPath');
+  const pathStatus = $('archiveCompactRevealStatus');
+  let state;
+  let pending = false;
+  let poll;
+  initDatabaseLink('archiveCompactPath', 'archiveCompactRevealStatus', true);
+
+  function formatSize(bytes) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const unit = bytes ? Math.min(Math.floor(Math.log10(bytes) / 3), units.length - 1) : 0;
+    const size = bytes / 1000 ** unit;
+    return `${size.toLocaleString(undefined, {maximumFractionDigits: 2})} ${units[unit]}`;
+  }
+
+  function render() {
+    const {before_bytes: before, after_bytes: after, destination} = state;
+    const scale = Math.max(before, after ?? 0, 1);
+    $('archiveCompactBefore').textContent = formatSize(before);
+    $('archiveCompactAfter').textContent = after != null ? formatSize(after)
+      : state.supported === false ? 'Unavailable' : 'Measured after compaction';
+    $('archiveCompactBeforeBar').style.width = `${100 * before / scale}%`;
+    $('archiveCompactAfterBar').style.width = `${100 * (after ?? 0) / scale}%`;
+    path.textContent = destination || '';
+    $('archiveCompactLocation').hidden = !destination;
+    pathStatus.textContent = '';
+    savings.hidden = after == null;
+    create.textContent = destination ? 'create another copy…' : 'create compact copy…';
+
+    let message = '';
+    if (state.status === 'running') {
+      message = 'Creating and verifying the copy. You can close this dialog and check back.';
+    } else if (state.status === 'failed') {
+      message = `Could not create the copy. ${state.detail}`;
+    } else if (state.supported === false) {
+      message = 'Compaction is available for standard v11 archives.';
+    } else if (after != null) {
+      const difference = Math.abs(before - after);
+      const percent = (100 * difference / before).toLocaleString(undefined, {maximumFractionDigits: 1});
+      const smaller = after < before;
+      savings.classList.toggle('no-savings', !smaller);
+      savings.textContent = difference ? `${percent}% ${smaller ? 'smaller' : 'larger'}` : 'Same size';
+      if (difference) message = `${formatSize(difference)} ${smaller ? 'saved' : 'added'}.`;
+    }
+    if (status.textContent !== message) status.textContent = message;
+  }
+
+  async function sync(start = false) {
+    if (pending) return;
+    clearTimeout(poll);
+    pending = true;
+    create.disabled = true;
+    if (start || !state) {
+      status.textContent = start ? 'Starting compaction…' : 'Reading archive size…';
+    }
+    try {
+      state = await api('/api/settings/compact', start ? {method: 'POST', body: {confirm: true}} : {});
+      render();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      pending = false;
+      create.disabled = !state || state.status === 'running' || state.supported === false;
+      if (dialog.open && state?.status === 'running') poll = setTimeout(sync, 1200);
+    }
+  }
+
+  for (const popup of [dialog, confirmation]) {
+    let pressedBackdrop = false;
+    popup.addEventListener('pointerdown', event => { pressedBackdrop = event.target === popup; });
+    popup.addEventListener('click', event => {
+      if (pressedBackdrop && event.target === popup) popup.close();
+    });
+  }
+  dialog.addEventListener('close', () => clearTimeout(poll));
+  $('openArchiveCompact').addEventListener('click', () => {
+    dialog.showModal();
+    sync();
+  });
+  create.addEventListener('click', () => confirmation.showModal());
+  $('confirmArchiveCompact').addEventListener('click', () => {
+    confirmation.close();
+    dialog.querySelector('[autofocus]').focus();
+    sync(true);
+  });
+}
+
 let tokenControlsBusy = false;
 let tokenLoad = 0;
 
@@ -577,6 +723,7 @@ function openSettings() {
   loadDbStats();
 }
 function closeSettings() {
+  $('revealDbStatus').textContent = '';
   $('savedTokenRemoval').open = false;
   $('clearTokens').classList.remove('pending-confirm');
   if (!$('clearTokens').disabled) $('clearTokens').textContent = 'remove all saved tokens';
