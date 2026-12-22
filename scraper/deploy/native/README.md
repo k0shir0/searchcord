@@ -89,6 +89,12 @@ packaged Windows launchers resolve them beside the launchers and default to
 The viewer can read standard v9–11 and compact v12 collections, plus read-only
 v101 snapshots. For compatibility with collectors that predate v12, use
 a standard archive for collection. Export snapshots to a new destination.
+If media export or report writing fails after publication, the CLI exits with
+an error and prints the usable snapshot path. A failed cleanup can leave a
+`.building` file beside the snapshot.
+
+ChatML downloads fail if the archive read fails or the collector shuts down
+during transfer. Retry the export once the collector can read the archive.
 
 ## Compact a collection
 
