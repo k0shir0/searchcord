@@ -154,7 +154,8 @@ fn optional_output_failures_identify_the_published_snapshot() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(stderr.contains(output_name), "{stderr}");
-        assert!(stderr.contains(&*dest.to_string_lossy()), "{stderr}");
+        let published = dest.canonicalize().unwrap();
+        assert!(stderr.contains(&*published.to_string_lossy()), "{stderr}");
         let db = rusqlite::Connection::open_with_flags(
             &dest,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
