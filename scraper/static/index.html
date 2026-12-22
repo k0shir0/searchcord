@@ -42,6 +42,17 @@
   <div class="sp-body">
 
     <div class="sg">
+      <label class="sg-label" for="mediaDownloadMode">media downloads</label>
+      <select id="mediaDownloadMode" aria-describedby="mediaDownloadHint" disabled>
+        <option value="" hidden>Loading…</option>
+        <option value="download">Save media locally</option>
+        <option value="links_only">Keep links only</option>
+      </select>
+      <p class="sg-hint" id="mediaDownloadHint">Keep links only to save data while collecting. Messages and previously saved media stay in your archive. Viewing uncached media can still use data.</p>
+      <p class="token-status" id="mediaDownloadStatus" role="status"></p>
+    </div>
+
+    <div class="sg">
       <label class="sg-label" for="savedTokenSelect">saved tokens</label>
       <select id="savedTokenSelect" disabled><option value="">no saved tokens</option></select>
       <details class="saved-token-removal" id="savedTokenRemoval" hidden>

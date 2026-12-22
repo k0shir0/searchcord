@@ -270,6 +270,7 @@ function initSettings() {
   btn.addEventListener('click',     () => panel.classList.contains('open') ? closeSettings() : openSettings());
   overlay.addEventListener('click', closeSettings);
   $('closeSettings').addEventListener('click', closeSettings);
+  $('mediaDownloadMode').addEventListener('change', e => syncMediaSettings(e.currentTarget.value));
   panel.addEventListener('keydown', e => {
     if (e.key === 'Escape') { e.preventDefault(); closeSettings(); }
     if (e.key === 'Tab') {
@@ -537,6 +538,33 @@ async function verifyActiveToken(revision = S.accountRevision) {
   }
 }
 
+let mediaSettingsBusy = false;
+let mediaSettings;
+async function syncMediaSettings(mode) {
+  if (mediaSettingsBusy) return;
+  mediaSettingsBusy = true;
+  const select = $('mediaDownloadMode');
+  const status = $('mediaDownloadStatus');
+  const restoreFocus = document.activeElement === select;
+  select.disabled = true;
+  status.textContent = mode ? 'Saving…' : '';
+  try {
+    mediaSettings = await api('/api/settings/media', mode
+      ? {method: 'POST', body: {mode}}
+      : {});
+    status.textContent = mediaSettings.locked
+      ? 'Media downloads are disabled for this launch.'
+      : mode ? 'Saved.' : '';
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    select.value = mediaSettings?.mode || '';
+    select.disabled = !mediaSettings || mediaSettings.locked;
+    mediaSettingsBusy = false;
+    if (restoreFocus && document.activeElement === document.body && !$('settingsPanel').inert) select.focus();
+  }
+}
+
 function openSettings() {
   $('menuBtn').classList.add('open');
   $('overlay').classList.add('visible');
@@ -544,6 +572,7 @@ function openSettings() {
   $('settingsPanel').inert = false;
   $('menuBtn').setAttribute('aria-expanded', 'true');
   $('tokenInput').focus();
+  syncMediaSettings();
   loadSavedTokens();
   loadDbStats();
 }

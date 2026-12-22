@@ -78,6 +78,7 @@ path arguments to the launchers for the collector and viewer.
 The collector defaults to <http://127.0.0.1:8000> and the viewer to
 <http://127.0.0.1:8001>. Pass `--host` or `--port` to change the binding. Use
 `--no-browser` to start the collector without opening a browser tab.
+See the [user guide](../../../README.md#users-guide) for media download options.
 
 Use the same host and port for the collector UI and API.
 
@@ -86,7 +87,8 @@ packaged Windows launchers resolve them beside the launchers and default to
 `data/searchcord.db`.
 
 The viewer can read standard v9–11 and compact v12 collections, plus read-only
-v101 snapshots. Export snapshots to a new destination.
+v101 snapshots. For compatibility with collectors that predate v12, use
+a standard archive for collection. Export snapshots to a new destination.
 
 ## Compact a collection
 
@@ -116,8 +118,7 @@ cannot open v12. The compact format stores full JSON in compressed blocks.
 Direct SQL tools can read the searchable rows, but the payload views need
 Searchcord's decoder. The command leaves the media folder and credential
 vault alone. The default vault follows the database path, so a new path
-may require signing in again. To keep only links for future media, set
-`SEARCHCORD_MEDIA_MODE=none` before starting the collector.
+may require signing in again.
 
 ## Archive recovery
 

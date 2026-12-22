@@ -97,7 +97,7 @@ impl<C: Clock> App<C> {
         let media = MediaCollector::new(path.clone())?;
         Self::open_with_media(path, client, clock, writer, media).await
     }
-    /// Explicit media fixture injection keeps HTTP tests independent of external CDNs.
+    /// Open with a configured media collector or a loopback fixture.
     pub async fn open_with_media(
         path: PathBuf,
         client: Discord<C>,
@@ -105,6 +105,21 @@ impl<C: Clock> App<C> {
         writer: Writer,
         media: MediaCollector,
     ) -> Result<Self> {
+        let mode = writer
+            .write(|store| {
+                let mode: Option<String> = store
+                    .connection()
+                    .query_row(
+                        "SELECT value FROM settings WHERE key='media_download_mode'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                Ok(json!(mode))
+            })
+            .await?;
+        media.set_downloads_enabled(mode != "links_only");
         let profiles = Profiles::new(path.clone(), client.clone()).with_media(media.clone());
         let accounts = Accounts::new(path.clone(), writer.clone());
         Ok(Self {
@@ -687,7 +702,7 @@ fn api_method(path: &str) -> Option<&'static str> {
         | "/api/search/filters"
         | "/api/search/authors"
         | "/api/invites/status" => "GET",
-        "/api/settings" | "/api/profile-backfill" => "GET,POST",
+        "/api/settings" | "/api/settings/media" | "/api/profile-backfill" => "GET,POST",
         "/api/settings/tokens" | "/api/messages" => "DELETE",
         "/api/scrape/start"
         | "/api/dm-clear/start"
@@ -759,6 +774,44 @@ async fn api<C: Clock>(
         "/api/dms" => {
             let (_, token) = app.selected().await?;
             Discovery::new(app.discord.clone()).dms(&token).await?
+        }
+        "/api/settings/media" if method == Method::GET => {
+            let locked = app.media.downloads_locked()?;
+            let mode = if locked || !app.media.downloads_enabled() {
+                "links_only"
+            } else {
+                "download"
+            };
+            json!({"mode":mode,"locked":locked})
+        }
+        "/api/settings/media" => {
+            let mut input = body(request).await?;
+            let mode = input.string("mode", true);
+            input.finish()?;
+            let (mode, enabled) = match mode.as_deref() {
+                Some("download") => ("download", true),
+                Some("links_only") => ("links_only", false),
+                _ => return Err(http_error(400, "Choose download or links only")),
+            };
+            let _admission = app.boundaries.admission.lock().await;
+            app.available()?;
+            if app.media.downloads_locked()? {
+                return Err(http_error(
+                    409,
+                    "Media downloads are disabled for this launch",
+                ));
+            }
+            let media = app.media.clone();
+            app.writer
+                .write(move |store| {
+                    store.connection().execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES ('media_download_mode', ?)",
+                        [mode],
+                    )?;
+                    media.set_downloads_enabled(enabled);
+                    Ok(json!({"mode":mode,"locked":false}))
+                })
+                .await?
         }
         "/api/settings" if method == Method::GET => app.accounts.settings().await?,
         "/api/settings" => {

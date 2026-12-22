@@ -9,7 +9,10 @@ use std::{
     fs,
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -61,6 +64,8 @@ pub struct MediaCollector {
     path: PathBuf,
     fixture: Option<url::Url>,
     limits: Limits,
+    links_only_at_launch: bool,
+    downloads_enabled: Arc<AtomicBool>,
 }
 
 fn stopped() -> Box<dyn std::error::Error + Send + Sync> {
@@ -177,7 +182,33 @@ fn timeout(error: &(dyn std::error::Error + 'static)) -> bool {
 }
 
 impl MediaCollector {
+    pub fn with_links_only_at_launch(mut self, links_only: bool) -> Self {
+        self.links_only_at_launch = links_only;
+        self
+    }
+
+    pub(crate) fn downloads_enabled(&self) -> bool {
+        self.downloads_enabled.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_downloads_enabled(&self, enabled: bool) {
+        self.downloads_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn downloads_locked(&self) -> Result<bool> {
+        Ok(self.launch_mode()? == "none")
+    }
+
     fn mode(&self) -> Result<String> {
+        let mode = self.launch_mode()?;
+        Ok(if self.downloads_enabled() {
+            mode
+        } else {
+            "none".into()
+        })
+    }
+
+    fn launch_mode(&self) -> Result<String> {
         let mode = std::env::var("SEARCHCORD_MEDIA_MODE")
             .unwrap_or_else(|_| "original".into())
             .to_ascii_lowercase();
@@ -190,13 +221,19 @@ impl MediaCollector {
         if !["original", "shapes"].contains(&profiles.as_str()) {
             return Err("SEARCHCORD_PROFILE_IMAGES must be original or shapes".into());
         }
-        Ok(mode)
+        Ok(if self.links_only_at_launch {
+            "none".into()
+        } else {
+            mode
+        })
     }
     pub fn new(path: impl AsRef<Path>) -> Result<Self> {
         Ok(Self {
             path: crate::credentials::resolve(path.as_ref())?,
             fixture: None,
             limits: Limits::default(),
+            links_only_at_launch: false,
+            downloads_enabled: Arc::new(AtomicBool::new(true)),
         })
     }
     /// Rewrite approved CDN URLs to an explicit numeric HTTP loopback fixture.
@@ -226,6 +263,8 @@ impl MediaCollector {
             path: crate::credentials::resolve(path.as_ref())?,
             fixture: Some(origin),
             limits,
+            links_only_at_launch: false,
+            downloads_enabled: Arc::new(AtomicBool::new(true)),
         })
     }
     pub async fn cache_media(&self, url: &str, control: Option<Control>) -> Result<Value> {
@@ -338,16 +377,16 @@ impl MediaCollector {
         let Some(key) = media::media_key(url) else {
             return Ok(json!({"status":"unavailable","reason":"unsupported_host"}));
         };
+        // Distinct objects retain their parallelism. For the same archive/key,
+        // include cache checks, both publications and original retirement.
+        let object = object_lock(&self.path, &key);
+        let _publication = object.lock().unwrap();
         let mode = self.mode()?;
         if mode == "none"
             || (media::media_kind(url) != "attachment" && !media::profile_images_enabled())
         {
             return Ok(json!({"status":"unavailable","reason":"disabled_by_policy"}));
         }
-        // Distinct objects retain their parallelism. For the same archive/key,
-        // include cache checks, both publications and original retirement.
-        let object = object_lock(&self.path, &key);
-        let _publication = object.lock().unwrap();
         let directory = media::directory(&self.path);
         let existing = if symlink(&directory) {
             json!({"status":"unavailable","reason":"unsafe_path"})

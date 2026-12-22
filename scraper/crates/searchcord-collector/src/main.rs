@@ -2,6 +2,7 @@ use searchcord_collector::{
     Result,
     discord::Discord,
     http::{self, App},
+    media_collection::MediaCollector,
     pacing::{Gate, SystemClock},
     writer::Writer,
 };
@@ -97,6 +98,7 @@ async fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let mut database = None;
     let mut compact_to = None;
+    let mut links_only = false;
     let mut explicit_data_dir = false;
     let mut data =
         PathBuf::from(std::env::var_os("SEARCHCORD_DATA_DIR").unwrap_or_else(|| "data".into()));
@@ -113,7 +115,7 @@ async fn run() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: searchcord [--data-dir DIR | --db FILE] [--host 127.0.0.1] [--port 8000] [--no-browser]\n       searchcord --db FILE --compact-to NEW_FILE\nSEARCHCORD_DATA_DIR, SEARCHCORD_HOST, SEARCHCORD_PORT and the external credential path variables are supported. Relative archive paths resolve beside the executable."
+                    "Usage: searchcord [--data-dir DIR | --db FILE] [--host 127.0.0.1] [--port 8000] [--no-browser] [--links-only]\n       searchcord --db FILE --compact-to NEW_FILE\n--links-only or SEARCHCORD_MEDIA_MODE=none skips new media downloads for this run.\nSEARCHCORD_DATA_DIR, SEARCHCORD_HOST, SEARCHCORD_PORT and the external credential path variables are supported. Relative archive paths resolve beside the executable."
                 );
                 return Ok(());
             }
@@ -143,6 +145,7 @@ async fn run() -> Result<()> {
                     .parse()?
             }
             "--no-browser" => browser = false,
+            "--links-only" => links_only = true,
             _ => return Err(format!("Unknown option: {}", arg.to_string_lossy()).into()),
         }
     }
@@ -167,11 +170,13 @@ async fn run() -> Result<()> {
     let writer = Writer::open(path.clone()).await?;
     let clock = SystemClock::default();
     let gate = Gate::open(path.clone(), clock.clone()).await?;
-    let app = App::open(
+    let media = MediaCollector::new(&path)?.with_links_only_at_launch(links_only);
+    let app = App::open_with_media(
         path,
         Discord::new(gate.clone())?,
         Arc::new(clock),
         writer.clone(),
+        media,
     )
     .await?;
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
