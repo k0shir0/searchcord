@@ -173,6 +173,11 @@ impl Store {
         let path = crate::credentials::resolve(path.as_ref())?;
         crate::migrations::initialize(&path)?;
         let db = Connection::open(&path)?;
+        if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?
+            == searchcord_archive::payload::VERSION
+        {
+            searchcord_archive::payload::install_reader(&db)?;
+        }
         db.set_prepared_statement_cache_capacity(64);
         db.busy_timeout(Duration::from_secs(30))?;
         Ok(Self { path, db })
@@ -357,6 +362,13 @@ pub fn save_payloads(
     context: &PageContext,
     source: &str,
 ) -> Result<usize> {
+    if db.is_autocommit() {
+        let tx = db.unchecked_transaction()?;
+        let inserted = save_payloads(&tx, messages, context, source)?;
+        tx.commit()?;
+        return Ok(inserted);
+    }
+    let mut compact = crate::compact::Batch::for_write(db)?;
     let mut incoming: Vec<(i64, &Value)> = Vec::new();
     let mut positions = HashMap::new();
     for m in messages {
@@ -401,19 +413,20 @@ pub fn save_payloads(
             if let Some(attachment) = attachment {
                 legacy["archived_attachments"] = json!(attachment);
             }
-            revision(
-                db,
-                id,
-                &now,
-                "message",
-                "legacy_archive",
-                Some(&canonical_json(&legacy)?),
-            )?;
+            let text = canonical_json(&legacy)?;
+            if let Some(batch) = &mut compact {
+                batch.legacy(id, &now, &text)?;
+            } else {
+                revision(db, id, &now, "message", "legacy_archive", Some(&text))?;
+            }
         }
-        if previous
+        let changed = previous
             .as_ref()
-            .is_none_or(|o| o.payload.as_deref() != Some(payload.as_str()) || o.deleted.is_some())
-        {
+            .is_none_or(|o| o.payload.as_deref() != Some(payload.as_str()) || o.deleted.is_some());
+        if let Some(batch) = &mut compact {
+            let files = m["attachments"].as_array().is_some_and(|a| !a.is_empty());
+            batch.record(id, &now, source, &payload, changed, files)?;
+        } else if changed {
             revision(db, id, &now, "message", source, Some(&payload))?;
         }
         if previous.is_none() {
@@ -431,15 +444,27 @@ pub fn save_payloads(
                 image_urls(&m["attachments"])
             ],
         )?;
-        cached_execute(
-            db,
-            "INSERT INTO message_payloads(message_id,payload,first_seen_at,last_seen_at) VALUES (?,?,?,?) ON CONFLICT(message_id) DO UPDATE SET payload=excluded.payload,last_seen_at=excluded.last_seen_at,deleted_at=NULL,complete=1",
-            params![id, payload, now, now],
-        )?;
+        if compact.is_none() {
+            cached_execute(
+                db,
+                "INSERT INTO message_payloads(message_id,payload,first_seen_at,last_seen_at) VALUES (?,?,?,?) ON CONFLICT(message_id) DO UPDATE SET payload=excluded.payload,last_seen_at=excluded.last_seen_at,deleted_at=NULL,complete=1",
+                params![id, payload, now, now],
+            )?;
+        }
+    }
+    if let Some(batch) = &mut compact {
+        batch.flush()?;
     }
     Ok(inserts)
 }
 pub fn mark_deleted(db: &Connection, ids: &[i64], source: &str) -> Result<usize> {
+    if db.is_autocommit() {
+        let tx = db.unchecked_transaction()?;
+        let count = mark_deleted(&tx, ids, source)?;
+        tx.commit()?;
+        return Ok(count);
+    }
+    let mut compact = crate::compact::Batch::for_write(db)?;
     let now = now();
     let mut seen = HashSet::new();
     let mut count = 0;
@@ -449,6 +474,16 @@ pub fn mark_deleted(db: &Connection, ids: &[i64], source: &str) -> Result<usize>
         }
         let Some(old) = old(db, id)? else { continue };
         if old.deleted.is_some() {
+            continue;
+        }
+        if let Some(batch) = &mut compact {
+            let text = old
+                .payload
+                .is_none()
+                .then(|| canonical_json(&legacy(id, &old)))
+                .transpose()?;
+            batch.delete(id, &now, source, text.as_deref())?;
+            count += 1;
             continue;
         }
         if old.payload.is_none() {
@@ -469,22 +504,36 @@ pub fn mark_deleted(db: &Connection, ids: &[i64], source: &str) -> Result<usize>
         revision(db, id, &now, "deleted", source, None)?;
         count += 1;
     }
+    if let Some(batch) = &mut compact {
+        batch.flush()?;
+    }
     Ok(count)
 }
 pub fn read_message(db: &Connection, id: i64, after: i64, limit: usize) -> Result<Option<Value>> {
     let limit = limit.clamp(1, 100);
-    let row=db.query_row("SELECT p.payload,p.first_seen_at,p.last_seen_at,p.deleted_at,p.complete FROM messages m LEFT JOIN message_payloads p ON p.message_id=m.id WHERE m.id=?",[id],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<bool>>(4)?))).optional()?;
+    let row = db
+        .prepare_cached(
+            "SELECT p.payload,p.first_seen_at,p.last_seen_at,p.deleted_at,p.complete
+         FROM messages m LEFT JOIN message_payloads p ON p.message_id=m.id WHERE m.id=?",
+        )?
+        .query_row([id], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<bool>>(4)?,
+            ))
+        })
+        .optional()?;
     let Some((payload, first, last, deleted, complete)) = row else {
         return Ok(None);
     };
     let attachment: Option<String> = db
-        .query_row(
-            "SELECT attachments FROM legacy_message_attachments WHERE message_id=?",
-            [id],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT attachments FROM legacy_message_attachments WHERE message_id=?")?
+        .query_row([id], |r| r.get(0))
         .optional()?;
-    let mut statement=db.prepare("SELECT revision_id,observed_at,event,source,payload FROM message_revisions WHERE message_id=? AND revision_id>? ORDER BY revision_id LIMIT ?")?;
+    let mut statement=db.prepare_cached("SELECT revision_id,observed_at,event,source,payload FROM message_revisions WHERE message_id=? AND revision_id>? ORDER BY revision_id LIMIT ?")?;
     let rows = statement.query_map(params![id, after, limit as i64 + 1], |r| {
         Ok((
             r.get::<_, i64>(0)?,

@@ -435,13 +435,20 @@ impl Archive {
         } else {
             "message_payloads"
         };
-        let mut load_payload = exists(db, payload_table)?
-            .then(|| {
-                db.prepare(&format!(
-                    "SELECT payload FROM {payload_table} WHERE message_id=?"
-                ))
-            })
-            .transpose()?;
+        let mut load_payload = if session.compact {
+            // Most messages have no files. Avoid reading their compressed bodies.
+            Some(db.prepare(
+                "SELECT payload FROM message_payloads WHERE message_id=? AND has_attachments=1",
+            )?)
+        } else {
+            exists(db, payload_table)?
+                .then(|| {
+                    db.prepare(&format!(
+                        "SELECT payload FROM {payload_table} WHERE message_id=?"
+                    ))
+                })
+                .transpose()?
+        };
         let mut avatars = HashMap::new();
         let mut messages = Vec::with_capacity(page.records.len());
         for mut record in page.records {

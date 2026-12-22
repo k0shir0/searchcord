@@ -18,7 +18,7 @@ the full Windows ZIP, beside the launchers. Override the location with `--db`,
 
 ## Supported archives
 
-- The viewer reads standard v9 and v10 archives and packed v101 snapshots.
+- The viewer reads standard v9–11 archives, [compact v12 collections](../native/README.md#compact-a-collection), and packed v101 snapshots.
 - Use `--snapshot` only with an offline copy that has no active write-ahead log (WAL).
 - Copy the exported media folder beside its database to retain available
   attachments and saved profile pictures.

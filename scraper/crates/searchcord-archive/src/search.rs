@@ -718,7 +718,7 @@ pub fn standard_search(db: &Connection, query: &Query) -> rusqlite::Result<Page>
                 |r| r.get(0),
             )
             .optional()?;
-        let floor = boundary.unwrap_or(0);
+        let mut floor = boundary.unwrap_or(0);
         let mut params = parameters.clone();
         params.extend([
             SqlValue::Integer(floor),
@@ -732,7 +732,33 @@ pub fn standard_search(db: &Connection, query: &Query) -> rusqlite::Result<Page>
             ),
             &params,
         )?;
-        if result.len() < take && boundary.is_some() {
+        // For common terms, estimate how many more rows would fill this
+        // page before materializing every older trigram hit. Limit the
+        // second probe to three windows even if the hit rate drops.
+        if boundary.is_some() && result.len() < take && result.len() >= take.div_ceil(4) {
+            let windows = (take - result.len()).div_ceil(result.len()).min(3);
+            let mut params = parameters.clone();
+            params.push(SqlValue::Integer(floor));
+            params.push(SqlValue::Integer((query.window * windows) as i64 - 1));
+            let older: Option<i64> = db.query_row(
+                &format!("SELECT id FROM messages WHERE {condition} AND id<? ORDER BY id DESC LIMIT 1 OFFSET ?"),
+                params_from_iter(&params),
+                |r| r.get(0),
+            ).optional()?;
+            params.pop();
+            floor = older.unwrap_or(i64::MIN);
+            params.extend([
+                SqlValue::Integer(floor),
+                SqlValue::Text(literal.clone()),
+                SqlValue::Integer((take - result.len()) as i64),
+            ]);
+            result.extend(ids(
+                db,
+                &format!("SELECT id FROM messages WHERE {condition} AND id<? AND id>=? AND content LIKE ? ESCAPE '!' ORDER BY id DESC LIMIT ?"),
+                &params,
+            )?);
+        }
+        if result.len() < take && boundary.is_some() && floor != i64::MIN {
             let anchor = q.split(['%', '_']).fold("", |longest, item| {
                 if item.chars().count() > longest.chars().count() {
                     item

@@ -58,6 +58,18 @@ You can pause a scrape and resume from the last saved page. After restarting
 Searchcord, select the original saved account to resume a paused job.
 **Scan & scrape** adds newly found channels to the end of the current scrape
 for the same account. A paused scrape stays paused.
+
+To reduce data use, set **Settings → Media downloads → Keep links only**.
+Searchcord keeps archiving messages and attachment links, skips new media
+downloads, and keeps media already saved locally. The setting applies to the
+current archive and persists across restarts. Downloads already in progress may
+finish, and viewing uncached media can still use data. Discord attachment links
+can expire.
+
+To skip media downloads for one run, launch with `--links-only` or set
+`SEARCHCORD_MEDIA_MODE=none` before starting the collector. Either override locks
+the web setting for that run and preserves the saved archive preference.
+
 Enable **Fetch extended profiles** in the collection queue to save each user's
 extended profile before fetching the next message page.
 Enable the **Fast scrape** bolt in the collection queue before starting a job to
@@ -98,6 +110,10 @@ See the [viewer guide](scraper/deploy/search/RUNNING.md) for custom archives and
 The default archive is in the **data** folder. Saved tokens are encrypted and
 stored separately. Keep archives private and share only data you are entitled
 to share.
+
+You can [create a smaller writable copy](scraper/deploy/native/README.md#compact-a-collection)
+of a v11 archive with `--compact-to`. The copy keeps message history and
+attachment links. Older builds cannot open the new format.
 
 Use **Settings → Remove a saved token** to delete one credential. If you remove
 the active token, Searchcord selects the first remaining token.

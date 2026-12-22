@@ -199,6 +199,7 @@ impl<C: Clock> Profiles<C> {
         tokio::task::spawn_blocking(move || {
             let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             db.busy_timeout(Duration::from_millis(250))?;
+            searchcord_archive::payload::install_reader(&db)?;
             action(&mut db)
         })
         .await?

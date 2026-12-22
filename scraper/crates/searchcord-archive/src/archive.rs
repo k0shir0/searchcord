@@ -206,6 +206,7 @@ pub struct Archive {
 pub struct ReadSession {
     db: Connection,
     pub(crate) decoder: Option<PackedDecoder>,
+    pub(crate) compact: bool,
 }
 impl ReadSession {
     pub fn database(&self) -> &Connection {
@@ -279,7 +280,7 @@ impl Archive {
         {
             return Err(ArchiveError::new(
                 503,
-                "This display app needs a schema v9, v10 or v11 archive or a verified search snapshot.",
+                "This display app needs a standard schema v9, v10 or v11 archive, a compact v12 archive, or a verified search snapshot.",
             ));
         }
         let decoder = if version == codec::VERSION {
@@ -287,7 +288,15 @@ impl Archive {
         } else {
             None
         };
-        Ok(ReadSession { db, decoder })
+        let compact = version == crate::payload::VERSION;
+        if compact {
+            crate::payload::install_reader(&db)?;
+        }
+        Ok(ReadSession {
+            db,
+            decoder,
+            compact,
+        })
     }
     fn execute_search(&self, query: &Query) -> Result<Page, ArchiveError> {
         self.connect()?.search_query(query)
