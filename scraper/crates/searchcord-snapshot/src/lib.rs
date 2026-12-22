@@ -215,7 +215,7 @@ fn build_inner(
     let version: i64 = db.query_row("PRAGMA source.user_version", [], |r| r.get(0))?;
     if !searchcord_archive::READABLE_COLLECTION_SCHEMA_VERSIONS.contains(&version) {
         return Err(invalid(
-            "Export needs a schema v9, v10 or v11 collection archive",
+            "Export needs a schema v9 to v12 collection archive",
         ));
     }
     let expected: u64 = db.query_row("SELECT COUNT(*) FROM source.messages", [], |r| r.get(0))?;
@@ -227,7 +227,10 @@ fn build_inner(
         )
         .optional()?
         .is_some();
-    if payloads {
+    if version == searchcord_archive::payload::VERSION {
+        searchcord_archive::payload::install_reader(&db)?;
+        db.execute("INSERT INTO message_attachments SELECT message_id,json_extract(payload,'$.attachments') FROM source.message_payloads WHERE has_attachments=1",[])?;
+    } else if payloads {
         db.execute("INSERT INTO message_attachments SELECT message_id,json_extract(payload,'$.attachments') FROM source.message_payloads WHERE json_array_length(json_extract(payload,'$.attachments'))>0",[])?;
     }
     let source_bytes: u64 = db.query_row("PRAGMA source.page_count", [], |r| r.get::<_, u64>(0))?

@@ -154,6 +154,21 @@ pub fn initialize_with_hook(
     let mut db = Connection::open(&path)?;
     db.busy_timeout(Duration::from_secs(30))?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version == searchcord_archive::payload::VERSION {
+        // The compact writer owns a different set of tables. Never apply the
+        // standard schema initializer (including its version pragma) to a copy.
+        searchcord_archive::payload::install_reader(&db)?;
+        db.prepare("SELECT block_id,slot,refreshed_at FROM current_payloads LIMIT 0")?;
+        db.prepare("SELECT payload, has_attachments FROM message_payloads LIMIT 0")?;
+        db.prepare("SELECT revision_id, payload FROM message_revisions LIMIT 0")?;
+        let credentials_migrated = migrate_credentials(&mut db, vault)?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        return Ok(InitReport {
+            migrated: false,
+            backup: None,
+            credentials_migrated,
+        });
+    }
     if version > searchcord_archive::COLLECTION_SCHEMA_VERSION {
         return Err("This archive uses a newer storage format; update Searchcord first".into());
     }

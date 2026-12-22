@@ -96,6 +96,7 @@ async fn main() {
 async fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let mut database = None;
+    let mut compact_to = None;
     let mut explicit_data_dir = false;
     let mut data =
         PathBuf::from(std::env::var_os("SEARCHCORD_DATA_DIR").unwrap_or_else(|| "data".into()));
@@ -112,11 +113,16 @@ async fn run() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: searchcord [--data-dir DIR | --db FILE] [--host 127.0.0.1] [--port 8000] [--no-browser]\nSEARCHCORD_DATA_DIR, SEARCHCORD_HOST, SEARCHCORD_PORT and the external credential path variables are supported. Relative archive paths resolve beside the executable."
+                    "Usage: searchcord [--data-dir DIR | --db FILE] [--host 127.0.0.1] [--port 8000] [--no-browser]\n       searchcord --db FILE --compact-to NEW_FILE\nSEARCHCORD_DATA_DIR, SEARCHCORD_HOST, SEARCHCORD_PORT and the external credential path variables are supported. Relative archive paths resolve beside the executable."
                 );
                 return Ok(());
             }
             "--db" => database = Some(PathBuf::from(args.next().ok_or("--db needs a path")?)),
+            "--compact-to" => {
+                compact_to = Some(PathBuf::from(
+                    args.next().ok_or("--compact-to needs a new file path")?,
+                ));
+            }
             "--data-dir" => {
                 data = PathBuf::from(args.next().ok_or("--data-dir needs a path")?);
                 explicit_data_dir = true;
@@ -142,6 +148,13 @@ async fn run() -> Result<()> {
     }
     if database.is_some() && explicit_data_dir {
         return Err("--db and --data-dir are mutually exclusive".into());
+    }
+    if let Some(destination) = compact_to {
+        let source = application_path(database.ok_or("Specify the input archive with --db")?)?;
+        let destination = application_path(destination)?;
+        let count = searchcord_collector::compact::copy(&source, &destination)?;
+        println!("Verified {count} messages in {}", destination.display());
+        return Ok(());
     }
     let _terminal = Terminal::start();
     let path = application_path(database.unwrap_or_else(|| data.join("searchcord.db")))?;

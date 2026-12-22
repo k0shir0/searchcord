@@ -224,7 +224,12 @@ impl<C: Clock> App<C> {
                 let _profiles=app.profiles.exclusion().await;
                 app.writer.write(|store| {
                     let tx=store.connection_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                    for table in ["message_revisions","message_payloads","messages","message_history","author_names","guild_author_names","name_values","stats_counts","scrape_cursors","channel_authors","guild_members","profile_details","profiles","authors","channels","guilds"] {tx.execute(&format!("DELETE FROM {table}"),[])?;}
+                    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_,i64>(0))? == searchcord_archive::payload::VERSION {
+                        tx.execute_batch("DELETE FROM revision_payloads; DELETE FROM current_payloads; DELETE FROM payload_blocks; DELETE FROM payload_observations;")?;
+                    } else {
+                        tx.execute_batch("DELETE FROM message_revisions; DELETE FROM message_payloads;")?;
+                    }
+                    for table in ["messages","message_history","author_names","guild_author_names","name_values","stats_counts","scrape_cursors","channel_authors","guild_members","profile_details","profiles","authors","channels","guilds"] {tx.execute(&format!("DELETE FROM {table}"),[])?;}
                     tx.execute("DELETE FROM collection_jobs WHERE kind IN ('scrape','monitor')",[])?;tx.commit()?;Ok(Value::Null)
                 }).await.map_err(|_|http_error(503,"Could not clear the archive; retry when storage is available"))?;
                 let path=app.path.clone();blocking(move||clear_media(&path)).await.map_err(|_|http_error(503,"Archive rows cleared, but cached media could not be removed; retry clear to finish"))?;

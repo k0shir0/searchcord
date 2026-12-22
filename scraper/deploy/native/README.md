@@ -29,7 +29,7 @@ Download the archive for your system from [GitHub Releases](https://github.com/k
 | Activity charts and rankings | ✅ | ✅ | ✅ |
 | ChatML export | ✅ | ✅ | ✅ |
 | Standalone read-only search viewer | ✅ | ✅ | ✅ |
-| Open standard v9 and v10 archives in the viewer | ✅ | ✅ | ✅ |
+| Open standard v9–11 and compact v12 collections in the viewer | ✅ | ✅ | ✅ |
 | Open packed v101 snapshots in the viewer | ✅ | ✅ | ✅ |
 | Export search snapshots with optional media | ✅ | ✅ | ✅ |
 | Build a standalone viewer folder | ✅ | ✅ | ✅ |
@@ -85,8 +85,39 @@ Direct launches resolve relative archive paths beside the executable. The
 packaged Windows launchers resolve them beside the launchers and default to
 `data/searchcord.db`.
 
-The viewer can read standard v9 and v10 archives and packed v101 snapshots. Use
-a standard archive for collection. Export snapshots to a new destination.
+The viewer can read standard v9–11 and compact v12 collections, plus read-only
+v101 snapshots. Export snapshots to a new destination.
+
+## Compact a collection
+
+Use `--compact-to` to create a writable v12 database from a v11 collection.
+The converter preserves message IDs, full payloads, edit history, deletion
+records, attachment links, profiles, and scrape progress. It rebuilds the
+search index and checks the new file against the source. The original stays
+in place.
+
+1. Pause collection and close Searchcord so the copy includes your latest work.
+2. Choose a new filename in an existing directory with room for the copy
+   and temporary index files. Use absolute paths.
+3. Run the converter and wait for the verified message count.
+
+```sh
+./searchcord --db /data/searchcord.db --compact-to /data/compact.db
+./searchcord-search --db /data/compact.db
+```
+
+Check the copy in the viewer. To continue collecting there, start
+`./searchcord --db /data/compact.db` and use that same path on future launches.
+The default location does not change. Writes to either file stay in that file.
+Keep the original until you have verified the switch.
+
+Use the matching collector, viewer and snapshot exporter. Earlier builds
+cannot open v12. The compact format stores full JSON in compressed blocks.
+Direct SQL tools can read the searchable rows, but the payload views need
+Searchcord's decoder. The command leaves the media folder and credential
+vault alone. The default vault follows the database path, so a new path
+may require signing in again. To keep only links for future media, set
+`SEARCHCORD_MEDIA_MODE=none` before starting the collector.
 
 ## Archive recovery
 
