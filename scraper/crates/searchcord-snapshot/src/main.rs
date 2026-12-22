@@ -130,34 +130,40 @@ fn run() -> Result<(), (i32, String)> {
             e.to_string(),
         )
     })?;
-    let mut value = serde_json::to_value(built).map_err(|e| (1, e.to_string()))?;
-    if with_media {
-        value["media"] = serde_json::to_value(
-            export_media_with_hook(&source, &destination, |_| checkpoint()).map_err(|e| {
-                (
-                    if INTERRUPTED.load(Ordering::SeqCst) {
-                        130
-                    } else {
-                        1
-                    },
-                    e.to_string(),
-                )
-            })?,
+    let failure = |output: &str, error: &dyn std::fmt::Display| {
+        let code = if INTERRUPTED.load(Ordering::SeqCst) {
+            130
+        } else {
+            1
+        };
+        (
+            code,
+            format!(
+                "Snapshot saved at {}. {output} failed: {error}",
+                destination.display()
+            ),
         )
-        .map_err(|e| (1, e.to_string()))?;
+    };
+    let mut value = serde_json::to_value(built).map_err(|e| failure("Report", &e))?;
+    if with_media {
+        let media = export_media_with_hook(&source, &destination, |_| checkpoint())
+            .map_err(|e| failure("Media export", &e))?;
+        value["media"] = serde_json::to_value(media).map_err(|e| failure("Report", &e))?;
     }
-    checkpoint().map_err(|e| (130, e.to_string()))?;
-    let text = serde_json::to_string_pretty(&value).map_err(|e| (1, e.to_string()))?;
+    checkpoint().map_err(|e| failure("Report", &e))?;
+    let text = serde_json::to_string_pretty(&value).map_err(|e| failure("Report", &e))?;
     if let Some(path) = report {
+        let report_error =
+            |e: std::io::Error| failure(&format!("Report at {}", path.display()), &e);
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| (1, e.to_string()))?;
+            fs::create_dir_all(parent).map_err(report_error)?;
         }
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(path)
-            .map_err(|e| (1, e.to_string()))?;
-        writeln!(file, "{text}").map_err(|e| (1, e.to_string()))?;
+            .open(&path)
+            .map_err(report_error)?;
+        writeln!(file, "{text}").map_err(report_error)?;
     }
     println!("{text}");
     Ok(())
