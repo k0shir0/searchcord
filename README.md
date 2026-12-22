@@ -116,7 +116,7 @@ Use **Settings → Database → Compact archive** to
 of a v11 archive and compare the database sizes. The copy keeps message history
 and attachment links. Older builds cannot open the new format.
 Select **Database** in Settings or the saved copy's path to show the file in
-your file manager.
+your file manager. Double-click the saved path to copy it.
 
 Use **Settings → Remove a saved token** to delete one credential. If you remove
 the active token, Searchcord selects the first remaining token.

@@ -443,7 +443,7 @@ function initSettings() {
 function initDatabaseLink(id, statusId, copy = false) {
   const link = $(id);
   const status = $(statusId);
-  link.addEventListener('click', async () => {
+  async function reveal() {
     if (link.getAttribute('aria-disabled') === 'true') return;
     link.setAttribute('aria-disabled', 'true');
     status.textContent = '';
@@ -454,7 +454,42 @@ function initDatabaseLink(id, statusId, copy = false) {
     } finally {
       link.removeAttribute('aria-disabled');
     }
+  }
+  if (!copy) {
+    link.addEventListener('click', reveal);
+    return;
+  }
+
+  let revealTimer;
+  const cancelReveal = () => clearTimeout(revealTimer);
+  async function copyPath() {
+    cancelReveal();
+    try {
+      await navigator.clipboard.writeText(link.textContent);
+      status.textContent = 'File path copied.';
+    } catch {
+      status.textContent = 'Could not copy the file path.';
+    }
+  }
+
+  link.addEventListener('click', event => {
+    cancelReveal();
+    if (event.detail === 0) reveal();
+    if (event.detail !== 1) return;
+    const path = link.textContent;
+    // Give a second click time to cancel the Explorer action.
+    revealTimer = setTimeout(() => {
+      if (link.textContent === path) reveal();
+    }, 500);
   });
+  link.addEventListener('dblclick', copyPath);
+  link.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c') {
+      event.preventDefault();
+      copyPath();
+    }
+  });
+  link.closest('dialog').addEventListener('close', cancelReveal);
 }
 
 function initArchiveCompaction() {
@@ -469,14 +504,6 @@ function initArchiveCompaction() {
   let pending = false;
   let poll;
   initDatabaseLink('archiveCompactPath', 'archiveCompactRevealStatus', true);
-  $('copyArchiveCompactPath').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(path.textContent);
-      pathStatus.textContent = 'File path copied.';
-    } catch {
-      pathStatus.textContent = 'Could not copy the file path.';
-    }
-  });
 
   function formatSize(bytes) {
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
