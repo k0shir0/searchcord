@@ -23,7 +23,7 @@ use axum::{
 };
 use futures_core::Stream;
 use rusqlite::OptionalExtension;
-use searchcord_archive::{Archive, ArchiveError, SearchOptions, media};
+use searchcord_archive::{Archive, ArchiveError, SearchOptions, media, normalize_filter_id};
 use searchcord_viewer::{Validation, assets};
 use serde_json::{Value, json};
 use std::{
@@ -1028,8 +1028,13 @@ async fn api<C: Clock>(
         "/api/stats" => {
             let days = v.number("days", Some(90), 0, 3650).unwrap_or(90);
             valid(&v)?;
+            let guild_id = normalize_filter_id(v.string("guild_id").as_deref())?;
             let path = app.path.clone();
-            blocking(move || analytics::stats(path, days)).await?
+            blocking(move || match guild_id {
+                Some(id) => analytics::server_stats(path, days, &id),
+                None => analytics::stats(path, days),
+            })
+            .await?
         }
         "/api/stats/contributors" | "/api/stats/servers" => {
             let offset = v.number("offset", Some(0), 0, i64::MAX).unwrap_or(0);
@@ -1037,10 +1042,17 @@ async fn api<C: Clock>(
             let q = v.text("q", 100);
             valid(&v)?;
             let servers = path == "/api/stats/servers";
+            let guild_id = if servers {
+                None
+            } else {
+                normalize_filter_id(v.string("guild_id").as_deref())?
+            };
             let path = app.path.clone();
             blocking(move || {
                 if servers {
                     analytics::ranked_servers(path, offset, limit, &q)
+                } else if let Some(id) = guild_id {
+                    analytics::server_contributors(path, &id, offset, limit, &q)
                 } else {
                     analytics::contributors(path, offset, limit, &q)
                 }

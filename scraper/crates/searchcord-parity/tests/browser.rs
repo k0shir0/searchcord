@@ -120,7 +120,8 @@ impl Browser {
             }
             assert!(
                 Instant::now() < deadline,
-                "browser condition failed: {script}; DOM: {}",
+                "browser condition failed: {script}; URL: {}; DOM: {}",
+                self.js("return location.href"),
                 self.js("return document.body.innerText")
             );
             thread::sleep(Duration::from_millis(20));
@@ -161,6 +162,13 @@ impl Browser {
             );
             thread::sleep(Duration::from_millis(30));
         }
+    }
+    fn keys(&self, selector: &str, text: &str) {
+        let element = self.command("/element", json!({"using":"css selector","value":selector}));
+        let id = element["element-6066-11e4-a52e-4f735466cecf"]
+            .as_str()
+            .unwrap();
+        self.command(&format!("/element/{id}/value"), json!({"text":text}));
     }
     fn assert_no_script_errors(&self) {
         let logs = self.command("/se/log", json!({"type":"browser"}));
@@ -318,8 +326,148 @@ fn unchanged_collector_search_statistics_settings_and_queue_render_in_browser() 
     browser.assert_no_script_errors();
 }
 
+#[test]
+fn server_stats_and_full_archive_search_work_in_the_native_browser() {
+    use searchcord_archive::snowflake_day;
+    use searchcord_parity::Backend;
+    // The fixture setup is shared by both native HTTP launchers.
+    let mut h = Harness::viewer_with_backend(Backend::Rust).unwrap();
+    h.init();
+    {
+        let mut db = h.database();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch("INSERT INTO guilds VALUES ('10','Workshop'),('11','Workshop');
+            INSERT INTO channels VALUES ('20','10','general'),('21','10','thread'),('22','11','other-guild'),('23',NULL,'dm');
+            INSERT INTO authors(id,name) VALUES ('30','Alice'),('31','Bob'),('32','Carol');").unwrap();
+        let jan = snowflake_day("2026-01-01", false).unwrap();
+        let feb = snowflake_day("2026-02-03", false).unwrap();
+        let mar = snowflake_day("2026-03-04", false).unwrap();
+        for i in 0..52 {
+            tx.execute("INSERT INTO messages(id,guild_id,channel_id,author_id,content) VALUES (?,10,20,30,'shared fixture')",
+                [feb + i]).unwrap();
+        }
+        for (id, guild, channel, author, content) in [
+            (jan, Some(10), 21, 31, "shared fixture older thread"),
+            (mar, Some(11), 22, 30, "shared fixture other guild"),
+            (mar + 1, Some(11), 22, 32, "shared fixture Carol"),
+            (mar + 2, None, 23, 31, "shared fixture DM"),
+        ] {
+            tx.execute(
+                "INSERT INTO messages(id,guild_id,channel_id,author_id,content) VALUES (?,?,?,?,?)",
+                rusqlite::params![id, guild, channel, author, content],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    h.start_collector();
+    let browser = Browser::new();
+    let origin = h.origin();
+    browser.navigate(&format!("{origin}/#stats"));
+    browser.wait("return document.querySelector('#sTotal').textContent==='56' && document.querySelectorAll('#serverLeaderboard button').length===2");
+    browser.keys("#statsServerQuery", "Workshop");
+    browser.wait("return document.querySelector('#statsServerStatus').textContent==='2 matching servers loaded'");
+    assert_eq!(
+        browser.js(
+            "return [...document.querySelector('#statsServer').options].map(option => option.text)"
+        ),
+        json!(["All servers", "Workshop · 10", "Workshop · 11"])
+    );
+    browser.keys("#statsServer", "\u{e015}");
+    browser.wait("return new URL(location.href).searchParams.get('stats_guild_id')==='10' && document.querySelector('#sTotal').textContent==='53'");
+    browser.wait("return document.querySelector('#leaderboard').textContent.includes('Bob') && document.querySelector('#chartByChannelData').textContent.includes('#thread')");
+    browser.js("const range=document.querySelector('#statsRange'); range.value='30'; range.dispatchEvent(new Event('change'));");
+    browser.wait("return document.querySelector('#statsRangeLabel').textContent.includes('2026-01-05 to 2026-02-03')");
+    assert_eq!(browser.js("return [...document.querySelectorAll('#chartOverTimeData tbody tr')].map(row => row.lastChild.textContent)"),
+        json!([vec!["0"; 29], vec!["52"]].concat()));
+    assert_eq!(browser.js("return document.querySelector('[data-global-stats]').hidden && !document.querySelector('#statsMessageSearch').hidden"), true);
+
+    browser.keys("#statsMessageQuery", "shared\u{e007}");
+    browser.wait("return location.hash==='#browse' && document.querySelector('#resultsStatus').textContent.includes('53 results')");
+    assert_eq!(browser.js("const p=new URL(location.href).searchParams; return [p.get('q'),p.get('guild_id'),p.get('channel_id'),p.get('author_id'),p.get('date_from'),p.get('date_to'),document.querySelector('#fGuild').value]"),
+        json!(["shared", "10", null, null, null, null, "Workshop · 10"]));
+    browser.click("#nextPage");
+    browser.wait("return document.querySelector('#resultsStatus').textContent.includes('Page 2') && document.querySelector('#searchResults').textContent.includes('older thread')");
+    assert_eq!(
+        browser.js("return document.querySelectorAll('#searchResults .result-row').length"),
+        3
+    );
+    browser.command("/back", json!({}));
+    browser.wait("return location.hash==='#stats' && document.querySelector('#view-stats').classList.contains('active') && document.querySelector('#statsServer').value==='10' && document.querySelector('#leaderboard').textContent.includes('Bob')");
+    browser.click("#leaderboard button:nth-child(2)");
+    browser.wait("const p=new URL(location.href).searchParams; return location.hash==='#browse' && p.get('guild_id')==='10' && p.get('author_id')==='31' && document.querySelector('#searchResults').textContent.includes('older thread')");
+    browser.command("/back", json!({}));
+    browser.wait("return document.querySelector('#view-stats.active') && !document.querySelector('#statsContent').hidden && document.querySelector('#chartByChannelData').textContent.includes('#thread')");
+    browser.click("#chartByChannelData tbody tr:nth-child(2) button");
+    browser.wait("const p=new URL(location.href).searchParams; return location.hash==='#browse' && p.get('guild_id')==='10' && p.get('channel_id')==='21'");
+    browser.command("/back", json!({}));
+    browser.wait("return document.querySelector('#view-stats.active') && !document.querySelector('#statsContent').hidden && document.querySelectorAll('#chartOverTimeData tbody button').length===30");
+    browser.click("#chartOverTimeData tbody tr:last-child button");
+    browser.wait("const p=new URL(location.href).searchParams; return location.hash==='#browse' && p.get('guild_id')==='10' && p.get('date_from')==='2026-02-03' && p.get('date_to')==='2026-02-03'");
+    browser.command("/back", json!({}));
+    browser.wait("return document.querySelector('#view-stats.active') && !document.querySelector('#statsContent').hidden && document.querySelectorAll('#chartByMonthData tbody button').length===2");
+    browser.click("#chartByMonthData tbody tr:first-child button");
+    browser.wait("const p=new URL(location.href).searchParams; return location.hash==='#browse' && p.get('guild_id')==='10' && p.get('date_from')==='2026-01-01' && p.get('date_to')==='2026-01-31'");
+    browser.command("/back", json!({}));
+    browser.wait("return !document.querySelector('#statsMessageSearch').hidden && document.querySelector('#view-stats').classList.contains('active')");
+    browser.js("document.querySelector('#statsMessageQuery').value='nomatch';");
+    browser.click("#statsMessageSearch button");
+    browser.wait(
+        "return document.querySelector('#searchResults').textContent.includes('No results found')",
+    );
+
+    browser.navigate(&format!("{origin}/?stats_guild_id=999#stats"));
+    browser.wait("return document.querySelector('#statsStatus').textContent.includes('no longer in the archive') && document.querySelector('#statsContent').hidden");
+    browser.keys("#statsServer", "\u{e011}");
+    browser.wait("return document.querySelector('#statsServer').value==='' && document.querySelector('#serverLeaderboard button') && !document.querySelector('#statsContent').hidden");
+    browser.click("#serverLeaderboard button");
+    browser.wait("return document.querySelector('#statsServer').value==='10' && !document.querySelector('#statsContent').hidden");
+
+    // Let responses for the previous scope finish after the newly selected scope.
+    browser.js(r#"
+      const fetchReal = window.fetch;
+      window.fetchReal = fetchReal;
+      window.delayedStats = [];
+      window.fetch = (url, options) => {
+        if (url.startsWith('/api/stats') && url.includes('guild_id=10')) {
+          return fetchReal(url, {...options, signal: undefined}).then(response =>
+            new Promise(resolve => window.delayedStats.push(() => resolve(response))));
+        }
+        return fetchReal(url, options);
+      };
+    "#);
+    browser.click("#refreshStats");
+    browser.wait("return window.delayedStats.length===2");
+    browser.keys("#statsServer", "\u{e015}");
+    browser.wait("return document.querySelector('#statsServer').value==='11' && document.querySelector('#sTotal').textContent==='2' && document.querySelector('#leaderboard').textContent.includes('Carol')");
+    browser.command("/execute/async", json!({"script":"const [done] = arguments; window.delayedStats.forEach(resolve => resolve()); requestAnimationFrame(() => requestAnimationFrame(() => done()));","args":[]}));
+    assert_eq!(browser.js("return document.querySelector('#sTotal').textContent==='2' && !document.querySelector('#leaderboard').textContent.includes('Bob')"), true);
+    browser.js(r#"
+      window.fetch = (url, options) => {
+        if (url.startsWith('/api/stats?')) {
+          window.fetch = window.fetchReal;
+          return Promise.resolve(new Response(JSON.stringify({detail:'Fixture failure'}), {status:503}));
+        }
+        return window.fetchReal(url, options);
+      };
+    "#);
+    browser.click("#refreshStats");
+    browser.wait(
+        "return document.querySelector('#statsStatus').textContent.includes('Fixture failure')",
+    );
+    browser.click("#refreshStats");
+    browser.wait("return !document.querySelector('#view-stats').hasAttribute('aria-busy') && !document.querySelector('#statsStatus').textContent.includes('Fixture failure') && document.querySelector('#sTotal').textContent==='2'");
+    browser.navigate(&format!("{origin}/?stats_guild_id=11#stats"));
+    browser.wait("return document.querySelector('#statsServer').value==='11' && document.querySelector('#sTotal').textContent==='2'");
+    browser.assert_no_script_errors();
+}
+
 #[derive(Default)]
-struct UpstreamTrace(std::sync::Mutex<Vec<Value>>);
+struct UpstreamTrace {
+    requests: std::sync::Mutex<Vec<Value>>,
+    scrape_page_started: tokio::sync::Notify,
+    release_scrape_page: tokio::sync::Notify,
+}
 async fn native_browser_upstream(
     axum::extract::State(trace): axum::extract::State<std::sync::Arc<UpstreamTrace>>,
     request: axum::extract::Request,
@@ -335,7 +483,7 @@ async fn native_browser_upstream(
         .unwrap();
     let beta = token == "synthetic-beta";
     trace
-        .0
+        .requests
         .lock()
         .unwrap()
         .push(json!({"method":request.method().as_str(),"path":path,"query":query,"token":token}));
@@ -362,9 +510,8 @@ async fn native_browser_upstream(
             json!([])
         }
         ("GET", "/channels/20/messages") if query.contains("limit=100") => {
-            // Let the real UI pause during the fetch, then require its accepted
-            // page save to finish before reporting a paused checkpoint.
-            tokio::time::sleep(Duration::from_millis(1200)).await;
+            trace.scrape_page_started.notify_one();
+            trace.release_scrape_page.notified().await;
             json!(
                 (5000..5100)
                     .rev()
@@ -497,8 +644,20 @@ fn native_collector_account_queue_recovery_invites_monitor_cleanup_and_export_wo
 
     browser.click("#cpBody [aria-label='Toggle scrape queue']");
     browser.click("#startScrape");
-    browser.wait("return !document.querySelector('#pauseQueueScrape').disabled");
+    runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            trace.scrape_page_started.notified(),
+        )
+        .await
+        .expect("the collector requested its first scrape page");
+    });
+    browser.wait("const button = document.querySelector('#pauseQueueScrape'); return !button.hidden && !button.disabled");
     browser.click("#pauseQueueScrape");
+    browser.wait(
+        "return document.querySelector('#queueProgressTitle').textContent==='Pausing scrape…'",
+    );
+    trace.release_scrape_page.notify_one();
     browser
         .wait("return document.querySelector('#queueProgressTitle').textContent==='Scrape paused'");
     browser.navigate(&origin);
@@ -566,7 +725,7 @@ fn native_collector_account_queue_recovery_invites_monitor_cleanup_and_export_wo
         1
     );
     browser.assert_no_script_errors();
-    let requests = trace.0.lock().unwrap().clone();
+    let requests = trace.requests.lock().unwrap().clone();
     assert!(requests.iter().any(|r| r["token"] == "synthetic-beta"));
     assert_eq!(
         requests

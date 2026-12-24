@@ -368,6 +368,150 @@ fn validation_initial_state_methods_docs_and_unchanged_assets_match_python() {
 }
 
 #[test]
+fn counted_search_validates_and_normalizes_all_discord_filters() {
+    runtime().block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.db");
+        {
+            let mut store = Store::open(&path).unwrap();
+            store
+                .save_page(
+                    &[message(1450000000000000001, "30", "hello")],
+                    &PageContext {
+                        channel_id: "20",
+                        channel_name: "chat",
+                        guild_id: Some("10"),
+                        guild_name: "Guild",
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let (app, fixture, server) = application(path, vec![]).await;
+        let http = router(app.clone());
+        let get = |path: String| {
+            let http = http.clone();
+            async move { request(&http, "GET", &path, Value::Null).await }
+        };
+        let omitted = get("/api/search?page=1".into()).await;
+        assert_eq!(omitted["status"], 200);
+        assert_eq!(omitted["body"]["total"], 1);
+        for (field, id) in [
+            ("guild_id", "10"),
+            ("channel_id", "20"),
+            ("author_id", "30"),
+        ] {
+            for valid in [String::new(), id.to_owned(), format!("0{id}")] {
+                let response = get(format!("/api/search?page=1&{field}={valid}")).await;
+                assert_eq!(response["body"], omitted["body"], "{field}={valid}");
+            }
+            let max = get(format!("/api/search?page=1&{field}={}", i64::MAX)).await;
+            assert_eq!(max["status"], 200);
+            assert_eq!(max["body"]["total"], 0);
+            for invalid in [
+                "invalid",
+                "%2B10",
+                "0",
+                "9223372036854775808",
+                &"9".repeat(4301),
+            ] {
+                let response = get(format!("/api/search?page=1&{field}={invalid}")).await;
+                assert_eq!(response["status"], 400, "{field}");
+                assert_eq!(
+                    response["body"]["detail"],
+                    "Choose a filter suggestion or enter a valid Discord ID."
+                );
+            }
+        }
+        assert!(fixture.requests.lock().unwrap().is_empty());
+        app.shutdown().await.unwrap();
+        app.writer.shutdown().await.unwrap();
+        server.abort();
+    });
+}
+
+#[test]
+fn scoped_statistics_keep_guilds_threads_and_utc_buckets_separate() {
+    runtime().block_on(async {
+        use searchcord_archive::snowflake_day;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.db");
+        {
+            let store = Store::open(&path).unwrap();
+            let db = store.connection();
+            db.execute_batch("INSERT INTO guilds VALUES ('10','Workshop'),('11','Workshop'),('12','Empty');
+                INSERT INTO channels VALUES ('20','10','general'),('21','10','thread'),('22','11','general'),('23',NULL,'dm');
+                INSERT INTO authors(id,name) VALUES ('30','Alice'),('31','Bob'),('32','Carol');").unwrap();
+            let jan = snowflake_day("2026-01-01", false).unwrap();
+            let feb = snowflake_day("2026-02-03", false).unwrap();
+            let mar = snowflake_day("2026-03-04", false).unwrap();
+            for (id, guild, channel, author) in [
+                (jan, Some(10), 21, 31),
+                (feb - 1, Some(10), 20, 30),
+                (feb, Some(10), 20, 30),
+                (mar, Some(11), 22, 30),
+                (mar + 1, Some(11), 22, 32),
+                (mar + 2, None, 23, 31),
+            ] {
+                db.execute("INSERT INTO messages(id,guild_id,channel_id,author_id,content) VALUES (?,?,?,?,'shared match')",
+                    rusqlite::params![id,guild,channel,author]).unwrap();
+            }
+        }
+        let (app, fixture, server) = application(path, vec![]).await;
+        let http = router(app.clone());
+        let get = |path| request(&http, "GET", path, Value::Null);
+        let scope = get("/api/stats?guild_id=010&days=30").await;
+        assert_eq!(scope["status"], 200);
+        let body = scope["body"].as_object().unwrap();
+        assert_eq!(body["guild_id"], "10");
+        assert_eq!(body["guild_name"], "Workshop");
+        assert_eq!(body["total_messages"], 3);
+        assert_eq!(body["total_users"], 2);
+        assert_eq!(body["total_channels"], 2);
+        assert_eq!(body["messages_by_channel"][1]["channel_id"], "21");
+        assert_eq!(body["range_start"], "2026-01-05");
+        assert_eq!(body["range_end"], "2026-02-03");
+        assert_eq!(body["messages_by_day"], json!([{"date":"2026-02-02","count":1},{"date":"2026-02-03","count":1}]));
+        assert_eq!(body["messages_by_hour"], json!([{"hour":0,"count":2},{"hour":23,"count":1}]));
+        assert_eq!(body["messages_by_weekday"], json!([
+            {"day":0,"count":1},{"day":1,"count":1},{"day":2,"count":0},{"day":3,"count":1},
+            {"day":4,"count":0},{"day":5,"count":0},{"day":6,"count":0}
+        ]));
+        assert_eq!(body["messages_by_month"], json!([{"month":"2026-01","count":1},{"month":"2026-02","count":2}]));
+        assert!(!body.contains_key("db_size_bytes"));
+        let global = get("/api/stats?days=30").await;
+        assert_eq!(global["body"]["total_messages"], 6);
+        assert_eq!(global["body"]["range_end"], "2026-03-04");
+        assert_eq!(get("/api/stats?guild_id=11").await["body"]["total_messages"], 2);
+        assert_eq!(get("/api/stats?guild_id=12").await["body"]["range_end"], Value::Null);
+        for (path, status) in [
+            ("/api/stats?guild_id=999", 404),
+            ("/api/stats/contributors?guild_id=999", 404),
+            ("/api/stats?guild_id=invalid", 400),
+            ("/api/stats/contributors?guild_id=invalid", 400),
+        ] {
+            assert_eq!(get(path).await["status"], status);
+        }
+        let first = get("/api/stats/contributors?guild_id=10&limit=1").await;
+        assert_eq!(first["body"]["users"], json!([{"author_id":"30","author_name":"Alice","count":2}]));
+        assert_eq!(first["body"]["has_more"], true);
+        let second = get("/api/stats/contributors?guild_id=10&limit=1&offset=1").await;
+        assert_eq!(second["body"]["users"][0]["author_id"], "31");
+        assert_eq!(second["body"]["has_more"], false);
+        assert_eq!(get("/api/stats/contributors?guild_id=10&q=Bob").await["body"]["users"][0]["author_id"], "31");
+        assert_eq!(get("/api/stats/contributors?guild_id=10&q=30").await["body"]["users"][0]["count"], 2);
+        assert_eq!(get("/api/stats/contributors?guild_id=10&q=Carol").await["body"]["users"], json!([]));
+        let search = get("/api/search?q=shared&guild_id=10&page=2&limit=2").await;
+        assert_eq!(search["body"]["total"], 3);
+        assert!(search["body"].to_string().contains("thread"), "{search}");
+        assert!(fixture.requests.lock().unwrap().is_empty());
+        app.shutdown().await.unwrap();
+        app.writer.shutdown().await.unwrap();
+        server.abort();
+    });
+}
+
+#[test]
 fn search_statistics_profiles_archives_and_streaming_export_match_python() {
     let mut h = python();
     {

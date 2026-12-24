@@ -86,8 +86,7 @@ pub fn validate_channels(channels: &Value) -> Result<Vec<Value>> {
     }
     Ok(result)
 }
-fn project(state: &Value, event: Option<&Value>, changes: &Value) -> Value {
-    let mut result = state.clone();
+fn project(mut result: Value, event: Option<&Value>, changes: &Value) -> Value {
     if let Some(changes) = changes.as_object() {
         for (k, v) in changes {
             result[k] = v.clone();
@@ -305,7 +304,7 @@ impl<C: Clock> Scrapes<C> {
         let owner = self.clone();
         tokio::spawn(async move {
             let mut state = job.state.lock().await;
-            let next = project(&state, event.as_ref(), &changes);
+            let next = project(state.clone(), event.as_ref(), &changes);
             owner.save_state(&job.id, next.clone()).await?;
             *state = next;
             if let Some(event) = event {
@@ -353,7 +352,7 @@ impl<C: Clock> Scrapes<C> {
                         }
                         let event = json!({"type":"paused"});
                         let next = project(
-                            &state,
+                            state.clone(),
                             Some(&event),
                             &json!({"paused":true,"pause_requested":true}),
                         );
@@ -779,7 +778,7 @@ impl<C: Clock> Scrapes<C> {
         &self,
         job: Arc<Job>,
         channel: Value,
-        page: (Vec<Value>, String),
+        page: (Arc<[Value]>, String),
         next: Value,
         history: bool,
         more: bool,
@@ -787,28 +786,88 @@ impl<C: Clock> Scrapes<C> {
         let writer = self.0.writer.clone();
         let (messages, observed_at) = page;
         tokio::spawn(async move {
-            let mut state=job.state.lock().await;let old=state.clone();let id=job.id.clone();
-            let saved=writer.write(move|store| {
-                let cid=channel["id"].as_str().unwrap();let mut committed=Value::Null;
-                let mut checkpoint=|db:&Connection,inserted:usize|->Result<()> {let mut channel_state=next.clone();channel_state["messages"]=json!(old["channel_state"]["messages"].as_u64().unwrap_or(0)+inserted as u64);let event=json!({"type":"progress","channel":channel["name"],"messages":channel_state["messages"],"total_messages":old["total_messages"].as_u64().unwrap_or(0)+inserted as u64});committed=project(&old,Some(&event),&json!({"channel_state":channel_state}));save_job(db,&id,"scrape",&committed)};
-                if messages.is_empty(){let tx=store.connection_mut().transaction()?;if history{tx.execute("UPDATE scrape_cursors SET history_complete=1 WHERE channel_id=?",[cid])?;}else if !more{tx.execute("UPDATE scrape_cursors SET pending_after_message_id=NULL,pending_before_message_id=NULL WHERE channel_id=?",[cid])?;}checkpoint(&tx,0)?;tx.commit()?;}
-                else {let pending=(!history&&more).then(||(old["channel_state"]["anchor"].as_str(),next["before"].as_str()));let context=PageContext {channel_id:cid,channel_name:channel["name"].as_str().unwrap_or(""),guild_id:channel["guild_id"].as_str(),guild_name:channel["guild_name"].as_str().unwrap_or(""),observed_at:Some(&observed_at),history_page:history,pending,clear_pending:!history&&!more,history_complete:history&&!more};store.save_page_with_hook(&messages,&context,checkpoint)?;}
-                Ok(committed)
-            }).await?;
-            *state=saved;*job.notice.lock().unwrap()=None;let _=job.events.send(state["last_event"].clone());Ok::<_,Box<dyn std::error::Error+Send+Sync>>(())
-        }).await?
+            let mut state = job.state.lock().await;
+            let old = state.clone();
+            let id = job.id.clone();
+            let saved = writer
+                .write(move |store| {
+                    let cid = channel["id"].as_str().unwrap();
+                    let pending_anchor = old["channel_state"]["anchor"].as_str().map(str::to_owned);
+                    let pending_before = next["before"].as_str().map(str::to_owned);
+                    let mut committed = Value::Null;
+                    let checkpoint = |db: &Connection, inserted: usize| -> Result<()> {
+                        let mut channel_state = next;
+                        let channel_total = old["channel_state"]["messages"].as_u64().unwrap_or(0);
+                        let total = old["total_messages"].as_u64().unwrap_or(0);
+                        channel_state["messages"] = json!(channel_total + inserted as u64);
+                        let event = json!({
+                            "type": "progress",
+                            "channel": channel["name"],
+                            "messages": channel_state["messages"],
+                            "total_messages": total + inserted as u64,
+                        });
+                        committed = project(
+                            old,
+                            Some(&event),
+                            &json!({"channel_state":channel_state}),
+                        );
+                        save_job(db, &id, "scrape", &committed)
+                    };
+                    if messages.is_empty() {
+                        let tx = store.connection_mut().transaction()?;
+                        if history {
+                            tx.execute(
+                                "UPDATE scrape_cursors SET history_complete=1 WHERE channel_id=?",
+                                [cid],
+                            )?;
+                        } else if !more {
+                            tx.execute(
+                                "UPDATE scrape_cursors SET pending_after_message_id=NULL,pending_before_message_id=NULL WHERE channel_id=?",
+                                [cid],
+                            )?;
+                        }
+                        checkpoint(&tx, 0)?;
+                        tx.commit()?;
+                    } else {
+                        let context = PageContext {
+                            channel_id: cid,
+                            channel_name: channel["name"].as_str().unwrap_or(""),
+                            guild_id: channel["guild_id"].as_str(),
+                            guild_name: channel["guild_name"].as_str().unwrap_or(""),
+                            observed_at: Some(&observed_at),
+                            history_page: history,
+                            pending: (!history && more)
+                                .then_some((pending_anchor.as_deref(), pending_before.as_deref())),
+                            clear_pending: !history && !more,
+                            history_complete: history && !more,
+                        };
+                        store.save_page_with_hook(&messages, &context, checkpoint)?;
+                    }
+                    Ok(committed)
+                })
+                .await?;
+            *state = saved;
+            *job.notice.lock().unwrap() = None;
+            let _ = job.events.send(state["last_event"].clone());
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await?
     }
     async fn profiles(&self, job: Arc<Job>, channel: &Value, token: &str) -> Result<()> {
         loop {
             self.checkpoint(job.clone()).await?;
-            let state = job.state.lock().await.clone();
-            if state["profile_auth_failed"] == true {
-                return Ok(());
-            }
-            let Some(uid) = state["channel_state"]["pending_profiles"]
+            let mut next = {
+                let state = job.state.lock().await;
+                if state["profile_auth_failed"] == true {
+                    return Ok(());
+                }
+                state["channel_state"].clone()
+            };
+            let Some(uid) = next["pending_profiles"]
                 .as_array()
                 .and_then(|a| a.first())
                 .and_then(Value::as_str)
+                .map(str::to_owned)
             else {
                 return Ok(());
             };
@@ -816,7 +875,7 @@ impl<C: Clock> Scrapes<C> {
                 .0
                 .profiles
                 .collect_missing(
-                    uid,
+                    &uid,
                     token,
                     self.options(job.clone()),
                     {let progress_job=job.clone();let cid=channel["id"].clone();Some(Arc::new(move|info:crate::profiles::RetryInfo|{Self::report(&progress_job,json!({"type":"profile_retry","channel_id":cid,"user_id":info.user_id,"reason":info.reason,"attempt":info.attempt,"wait_seconds":info.wait_seconds}));}))},
@@ -849,7 +908,6 @@ impl<C: Clock> Scrapes<C> {
                     false
                 }
             };
-            let mut next = state["channel_state"].clone();
             next["profiles"] = json!(next["profiles"].as_u64().unwrap_or(0) + u64::from(saved));
             next["pending_profiles"].as_array_mut().unwrap().remove(0);
             self.transition(job.clone(),Some(json!({"type":"profile_progress","channel_id":channel["id"],"user_id":uid,"saved":next["profiles"]})),json!({"channel_state":next})).await?;
@@ -862,9 +920,14 @@ impl<C: Clock> Scrapes<C> {
                 self.profiles(job.clone(), channel, token).await?;
             }
             self.checkpoint(job.clone()).await?;
-            let state = job.state.lock().await.clone();
-            let cs = &state["channel_state"];
-            let limit = state["limit"].as_u64().unwrap_or(0);
+            let (cs, limit, harvest_profiles) = {
+                let state = job.state.lock().await;
+                (
+                    state["channel_state"].clone(),
+                    state["limit"].as_u64().unwrap_or(0),
+                    state["harvest_profiles"] == true,
+                )
+            };
             let count = cs["messages"].as_u64().unwrap_or(0);
             let fetch = if limit > 0 {
                 limit.saturating_sub(count).min(100)
@@ -888,23 +951,22 @@ impl<C: Clock> Scrapes<C> {
                 .as_str()
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(0);
-            let mut fresh = vec![];
-            for message in &messages {
+            let received = messages.len();
+            let mut fresh = Vec::with_capacity(received);
+            for message in messages {
                 let id = message["id"]
                     .as_str()
                     .and_then(|s| s.parse::<i64>().ok())
                     .ok_or("Invalid message ID in Discord response")?;
                 if history || id > anchor {
-                    fresh.push(message.clone());
+                    fresh.push(message);
                 }
             }
-            let more = !fresh.is_empty()
-                && messages.len() == fetch as usize
-                && fresh.len() == messages.len();
+            let more = !fresh.is_empty() && received == fetch as usize && fresh.len() == received;
             let mut next = cs.clone();
             let mut users = vec![];
             let mut seen = HashSet::new();
-            if state["harvest_profiles"] == true {
+            if harvest_profiles {
                 for m in &fresh {
                     if m.get("webhook_id").is_none_or(|v| v.is_null() || v == "")
                         && let Some(uid) = m["author"]["id"].as_str()
@@ -940,6 +1002,7 @@ impl<C: Clock> Scrapes<C> {
                 next["before"] = cs["oldest"].clone();
             }
             // Fetched data is committed even if pause was requested in flight.
+            let fresh: Arc<[Value]> = fresh.into();
             let mut attempts = 0u32;
             loop {
                 match self

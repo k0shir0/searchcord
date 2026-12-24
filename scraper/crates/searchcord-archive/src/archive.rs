@@ -145,6 +145,23 @@ pub fn snowflake_day(value: &str, end: bool) -> Result<i64, ArchiveError> {
         .timestamp_millis();
     Ok((((millis as i128 - 1_420_070_400_000_i128) << 22).clamp(0, i64::MAX as i128)) as i64)
 }
+pub fn normalize_filter_id(raw: Option<&str>) -> Result<Option<String>, ArchiveError> {
+    let Some(raw) = raw.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let id = if raw.len() <= 19 && raw.bytes().all(|b| b.is_ascii_digit()) {
+        raw.parse::<i64>().ok().filter(|id| *id > 0)
+    } else {
+        None
+    };
+    id.map(|id| Some(id.to_string())).ok_or_else(|| {
+        ArchiveError::new(
+            400,
+            "Choose a filter suggestion or enter a valid Discord ID.",
+        )
+    })
+}
+
 fn checked_query(query: &Query) -> Result<Query, ArchiveError> {
     let mut query = query.clone();
     query.q = search::strip(&query.q).to_owned();
@@ -153,22 +170,7 @@ fn checked_query(query: &Query) -> Result<Query, ArchiveError> {
         &mut query.channel_id,
         &mut query.author_id,
     ] {
-        if let Some(raw) = value.as_ref().filter(|s| !s.is_empty()) {
-            let id = if raw.len() <= 19 && raw.bytes().all(|b| b.is_ascii_digit()) {
-                raw.parse::<i64>().ok().filter(|id| *id > 0)
-            } else {
-                None
-            };
-            *value = Some(
-                id.ok_or_else(|| {
-                    ArchiveError::new(
-                        400,
-                        "Choose a filter suggestion or enter a valid Discord ID.",
-                    )
-                })?
-                .to_string(),
-            );
-        }
+        *value = normalize_filter_id(value.as_deref())?;
     }
     if let (Some(lower), Some(upper)) = (query.lower, query.upper)
         && lower >= upper
