@@ -655,15 +655,31 @@ pub fn server_contributors(
     })
 }
 
-pub fn ranked_servers(path: impl AsRef<Path>, offset: i64, limit: i64, q: &str) -> Result<Value> {
+pub fn ranked_servers(
+    path: impl AsRef<Path>,
+    offset: i64,
+    limit: i64,
+    q: &str,
+    include_empty: bool,
+) -> Result<Value> {
     validate_page(offset, limit, q)?;
     let query = literal(strip(q));
     let db = connect(path.as_ref(), 5)?;
     let total_messages = total(&db)?;
     let mut servers = rows(
         &db,
-        "SELECT counts.key AS guild_id,guilds.name AS guild_name,counts.count FROM stats_counts counts LEFT JOIN guilds ON guilds.id=counts.key WHERE counts.kind='guild' AND counts.key<>'' AND counts.count>0 AND (?='' OR guilds.name LIKE ? ESCAPE '!' OR counts.key=?) ORDER BY counts.count DESC,counts.key LIMIT ? OFFSET ?",
-        params![query, format!("%{query}%"), strip(q), limit + 1, offset],
+        "WITH ranked AS (
+            SELECT key AS guild_id,count FROM stats_counts WHERE kind='guild' AND key<>'' AND count>0
+            UNION ALL
+            SELECT id,0 FROM guilds WHERE ?6 AND id<>'' AND NOT EXISTS (
+                SELECT 1 FROM stats_counts WHERE kind='guild' AND key=guilds.id AND count>0
+            )
+        )
+        SELECT ranked.guild_id,guilds.name AS guild_name,ranked.count
+        FROM ranked LEFT JOIN guilds ON guilds.id=ranked.guild_id
+        WHERE (?1='' OR guilds.name LIKE ?2 ESCAPE '!' OR ranked.guild_id=?3)
+        ORDER BY ranked.count DESC,ranked.guild_id LIMIT ?4 OFFSET ?5",
+        params![query, format!("%{query}%"), strip(q), limit + 1, offset, include_empty],
     )?;
     let has_more = servers.len() > limit as usize;
     servers.truncate(limit as usize);

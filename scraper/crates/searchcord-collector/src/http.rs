@@ -1040,8 +1040,9 @@ async fn api<C: Clock>(
             let offset = v.number("offset", Some(0), 0, i64::MAX).unwrap_or(0);
             let limit = v.number("limit", Some(50), 1, 100).unwrap_or(50);
             let q = v.text("q", 100);
-            valid(&v)?;
             let servers = path == "/api/stats/servers";
+            let include_empty = servers && v.boolean("include_empty");
+            valid(&v)?;
             let guild_id = if servers {
                 None
             } else {
@@ -1050,7 +1051,7 @@ async fn api<C: Clock>(
             let path = app.path.clone();
             blocking(move || {
                 if servers {
-                    analytics::ranked_servers(path, offset, limit, &q)
+                    analytics::ranked_servers(path, offset, limit, &q, include_empty)
                 } else if let Some(id) = guild_id {
                     analytics::server_contributors(path, &id, offset, limit, &q)
                 } else {

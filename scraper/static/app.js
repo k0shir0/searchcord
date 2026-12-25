@@ -83,32 +83,20 @@ function initDialogFocus() {
 
 async function boot() {
   await loadSearchFilters();
-  const params = new URLSearchParams(location.search);
-  for (const [key, id] of Object.entries(searchFields)) $(id).value = params.get(key) || '';
-  populateChannelFilter(resolveFilter(S.guildMap, $('fGuild').value));
-  const view = location.hash.slice(1) || 'browse';
-  if (view !== 'stats' && (params.has('search') || Object.keys(searchFields).some(key => params.has(key)))) {
-    submittedSearch = new URLSearchParams(params);
-    const cursor = params.get('cursor') === 'true';
-    const requestedPage = Number(params.get('page'));
-    const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
-    searchCursors = [null];
-    if (cursor && params.has('before')) searchCursors[page - 1] = params.get('before');
-    if (cursor && page > 1 && !params.has('before') && !params.has('offset')) {
-      submittedSearch.set('offset', (page - 1) * SEARCH_PAGE_SIZE);
-    }
-    await doSearch(page, false, true);
-  }
-  await switchView(view, true, false);
+  await switchView(location.hash.slice(1) || 'browse', true, false);
+  if (activeView === 'browse') await restoreBrowse();
 }
 
 function initNav() {
   document.querySelectorAll('.tab').forEach(t =>
     t.addEventListener('click', () => navigateView(t.dataset.view))
   );
-  const restoreView = () => {
+  const restoreView = event => {
     const name = location.hash.slice(1) || 'browse';
-    if (name !== activeView || (name === 'stats' && statsScopeFromUrl() !== statsGuild)) switchView(name, false);
+    const changed = name !== activeView;
+    if (changed || (name === 'stats' && statsScopeFromUrl() !== statsGuild)) switchView(name, false);
+    // A traversal can also fire hashchange after popstate has restored the view.
+    if (name === 'browse' && (changed || event.type === 'popstate')) restoreBrowse();
   };
   window.addEventListener('popstate', restoreView);
   window.addEventListener('hashchange', restoreView);
@@ -1778,6 +1766,40 @@ function searchPageParams(params, page, {paging = false, exact = false} = {}) {
   target.set('page', page);
   target.set('limit', SEARCH_PAGE_SIZE);
   return target;
+}
+
+function restoreBrowse() {
+  const params = new URLSearchParams(location.search);
+  lastBrowseUrl = `${location.pathname}${location.search}#browse`;
+  for (const [key, id] of Object.entries(searchFields)) {
+    const input = $(id);
+    input.value = params.get(key) || '';
+    input.setCustomValidity('');
+    input.removeAttribute('aria-invalid');
+  }
+  const guildId = resolveFilter(S.guildMap, $('fGuild').value);
+  if (guildId) $('fGuild').value = [...S.guildMap].find(([, id]) => id === guildId)?.[0] || guildId;
+  populateChannelFilter(guildId);
+  submittedSearch = params;
+  searchCursors = [null];
+  if (!params.has('search') && !Object.keys(searchFields).some(key => params.has(key))) {
+    searchController?.abort();
+    ++searchRequest;
+    searchPages.reset();
+    $('resultsSection').hidden = true;
+    $('pagination').hidden = true;
+    $('searchResults').removeAttribute('aria-busy');
+    $('searchResults').replaceChildren();
+    $('resultsStatus').textContent = '';
+    return;
+  }
+  const requestedPage = Number(params.get('page'));
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  if (params.get('cursor') === 'true') {
+    if (params.has('before')) searchCursors[page - 1] = params.get('before');
+    else if (page > 1 && !params.has('offset')) params.set('offset', (page - 1) * SEARCH_PAGE_SIZE);
+  }
+  return doSearch(page, false, true);
 }
 
 async function doSearch(page, shouldScroll = false, reuseSubmitted = false, exact = false) {

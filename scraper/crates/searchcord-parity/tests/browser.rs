@@ -336,19 +336,19 @@ fn server_stats_and_full_archive_search_work_in_the_native_browser() {
     {
         let mut db = h.database();
         let tx = db.transaction().unwrap();
-        tx.execute_batch("INSERT INTO guilds VALUES ('10','Workshop'),('11','Workshop');
+        tx.execute_batch("INSERT INTO guilds VALUES ('10','Workshop'),('11','Workshop'),('12','Empty');
             INSERT INTO channels VALUES ('20','10','general'),('21','10','thread'),('22','11','other-guild'),('23',NULL,'dm');
             INSERT INTO authors(id,name) VALUES ('30','Alice'),('31','Bob'),('32','Carol');").unwrap();
         let jan = snowflake_day("2026-01-01", false).unwrap();
         let feb = snowflake_day("2026-02-03", false).unwrap();
         let mar = snowflake_day("2026-03-04", false).unwrap();
         for i in 0..52 {
-            tx.execute("INSERT INTO messages(id,guild_id,channel_id,author_id,content) VALUES (?,10,20,30,'shared fixture')",
+            tx.execute("INSERT INTO messages(id,guild_id,channel_id,author_id,content) VALUES (?,10,20,30,'shared fixture alpha')",
                 [feb + i]).unwrap();
         }
         for (id, guild, channel, author, content) in [
             (jan, Some(10), 21, 31, "shared fixture older thread"),
-            (mar, Some(11), 22, 30, "shared fixture other guild"),
+            (mar, Some(11), 22, 30, "shared fixture other guild beta"),
             (mar + 1, Some(11), 22, 32, "shared fixture Carol"),
             (mar + 2, None, 23, 31, "shared fixture DM"),
         ] {
@@ -364,6 +364,12 @@ fn server_stats_and_full_archive_search_work_in_the_native_browser() {
     let browser = Browser::new();
     let origin = h.origin();
     browser.navigate(&format!("{origin}/#stats"));
+    browser.wait("return document.querySelector('#sTotal').textContent==='56' && document.querySelectorAll('#serverLeaderboard button').length===2");
+    browser.keys("#statsServerQuery", "Empty");
+    browser.wait("return document.querySelector('#statsServerStatus').textContent==='1 matching server loaded' && document.querySelector('#statsServer option[value=\"12\"]').text==='Empty · 12'");
+    browser.keys("#statsServer", "\u{e015}");
+    browser.wait("return location.search.includes('stats_guild_id=12') && document.querySelector('#statsServer').value==='12' && document.querySelector('#sTotal').textContent==='0' && document.querySelector('#statsRangeLabel').textContent==='No messages indexed yet'");
+    browser.keys("#statsServer", "\u{e011}");
     browser.wait("return document.querySelector('#sTotal').textContent==='56' && document.querySelectorAll('#serverLeaderboard button').length===2");
     browser.keys("#statsServerQuery", "Workshop");
     browser.wait("return document.querySelector('#statsServerStatus').textContent==='2 matching servers loaded'");
@@ -459,6 +465,41 @@ fn server_stats_and_full_archive_search_work_in_the_native_browser() {
     browser.wait("return !document.querySelector('#view-stats').hasAttribute('aria-busy') && !document.querySelector('#statsStatus').textContent.includes('Fixture failure') && document.querySelector('#sTotal').textContent==='2'");
     browser.navigate(&format!("{origin}/?stats_guild_id=11#stats"));
     browser.wait("return document.querySelector('#statsServer').value==='11' && document.querySelector('#sTotal').textContent==='2'");
+
+    browser.navigate(&format!(
+        "{origin}/?q=alpha&guild_id=10&channel_id=20&author_id=30&cursor=true#browse"
+    ));
+    browser.wait("return document.querySelector('#searchResults').textContent.includes('shared fixture alpha') && !document.querySelector('#nextPage').disabled");
+    browser.click("#nextPage");
+    browser.wait("return new URL(location.href).searchParams.get('page')==='2' && document.querySelector('#resultsStatus').textContent.includes('Page 2')");
+    browser.click(".tab[data-view='stats']");
+    browser.wait("return document.querySelector('#statsServer option[value=\"11\"]') !== null");
+    browser.js("const select = document.querySelector('#statsServer'); select.value = '11'; select.dispatchEvent(new Event('change'));");
+    browser.wait("return document.querySelector('#statsServer').value==='11' && !document.querySelector('#statsMessageSearch').hidden");
+    browser.keys("#statsMessageQuery", "beta\u{e007}");
+    browser.wait(
+        "return document.querySelector('#searchResults').textContent.includes('other guild beta')",
+    );
+    browser.command("/back", json!({}));
+    browser.wait("return document.querySelector('#view-stats.active') !== null");
+    browser.command("/back", json!({}));
+    browser.wait(r#"
+      const p = new URL(location.href).searchParams;
+      const results = document.querySelector('#searchResults');
+      return document.querySelector('#view-browse.active') && p.get('q') === 'alpha' && p.get('page') === '2' && p.has('before')
+        && document.querySelector('#searchInput').value === 'alpha' && document.querySelector('#fGuild').value === 'Workshop · 10'
+        && document.querySelector('#fChannel').value === '20' && document.querySelector('#fUser').value === '30'
+        && results.querySelectorAll('.result-row').length === 2 && results.textContent.includes('shared fixture alpha');
+    "#);
+    browser.command("/forward", json!({}));
+    browser.wait("return document.querySelector('#view-stats.active') !== null");
+    browser.command("/forward", json!({}));
+    browser.wait(r#"
+      return document.querySelector('#view-browse.active') && document.querySelector('#searchInput').value === 'beta'
+        && document.querySelector('#fGuild').value === 'Workshop · 11'
+        && document.querySelector('#fChannel').value === '' && document.querySelector('#fUser').value === ''
+        && document.querySelector('#searchResults').textContent.includes('other guild beta');
+    "#);
     browser.assert_no_script_errors();
 }
 

@@ -484,6 +484,17 @@ fn scoped_statistics_keep_guilds_threads_and_utc_buckets_separate() {
         assert_eq!(global["body"]["range_end"], "2026-03-04");
         assert_eq!(get("/api/stats?guild_id=11").await["body"]["total_messages"], 2);
         assert_eq!(get("/api/stats?guild_id=12").await["body"]["range_end"], Value::Null);
+        assert_eq!(get("/api/stats/servers?q=Empty").await["body"]["servers"], json!([]));
+        let empty = json!([{"guild_id":"12","guild_name":"Empty","count":0}]);
+        for path in ["/api/stats/servers?include_empty=true&q=empty", "/api/stats/servers?include_empty=true&q=12"] {
+            assert_eq!(get(path).await["body"]["servers"], empty);
+        }
+        let ranked = get("/api/stats/servers?include_empty=true&limit=2").await;
+        assert_eq!(ranked["body"]["servers"], get("/api/stats/servers").await["body"]["servers"]);
+        assert_eq!(ranked["body"]["has_more"], true);
+        let last = get("/api/stats/servers?include_empty=true&offset=2&limit=2").await;
+        assert_eq!(last["body"]["servers"], empty);
+        assert_eq!(last["body"]["has_more"], false);
         for (path, status) in [
             ("/api/stats?guild_id=999", 404),
             ("/api/stats/contributors?guild_id=999", 404),

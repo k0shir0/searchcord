@@ -129,7 +129,7 @@ async function loadStatsServerOptions(append = false) {
   const button = $('moreStatsServers');
   button.disabled = true;
   const q = $('statsServerQuery').value.trim();
-  const params = new URLSearchParams({q, offset: append ? statsServerLookup.servers.length : 0, limit: 50});
+  const params = new URLSearchParams({q, offset: append ? statsServerLookup.servers.length : 0, limit: 50, include_empty: true});
   try {
     const data = await api(`/api/stats/servers?${params}`, {signal: controller.signal});
     if (controller.signal.aborted) return;
