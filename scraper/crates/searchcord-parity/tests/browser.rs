@@ -389,11 +389,16 @@ fn server_stats_and_full_archive_search_work_in_the_native_browser() {
     assert_eq!(browser.js("return document.querySelector('[data-global-stats]').hidden && !document.querySelector('#statsMessageSearch').hidden"), true);
 
     browser.keys("#statsMessageQuery", "shared\u{e007}");
-    browser.wait("return location.hash==='#browse' && document.querySelector('#resultsStatus').textContent.includes('53 results')");
+    browser.wait("return location.hash==='#browse' && document.querySelector('#resultsStatus').textContent.includes('53 results') && document.querySelector('#pageNumber').textContent==='Page 1 of 2' && !document.querySelector('#filterTray').inert");
     assert_eq!(browser.js("const p=new URL(location.href).searchParams; return [p.get('q'),p.get('guild_id'),p.get('channel_id'),p.get('author_id'),p.get('date_from'),p.get('date_to'),document.querySelector('#fGuild').value]"),
         json!(["shared", "10", null, null, null, null, "Workshop · 10"]));
+    browser.js("document.querySelector('#nextPage').addEventListener('click', () => { window.trayExpandedAtNextClick = !document.querySelector('#filterTray').inert; }, {once: true});");
     browser.click("#nextPage");
     browser.wait("return document.querySelector('#resultsStatus').textContent.includes('Page 2') && document.querySelector('#searchResults').textContent.includes('older thread')");
+    assert_eq!(
+        browser.js("return window.trayExpandedAtNextClick === true && document.querySelector('#filterTray').inert"),
+        true
+    );
     assert_eq!(
         browser.js("return document.querySelectorAll('#searchResults .result-row').length"),
         3

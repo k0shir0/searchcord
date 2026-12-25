@@ -1641,7 +1641,8 @@ function initSearch() {
       setFilterTrayExpanded(false);
     }
   });
-  document.addEventListener('pointerdown', e => {
+  // Closing the tray shifts the page. Let the outside control receive its click first.
+  document.addEventListener('click', e => {
     if (!banner.contains(e.target)) setFilterTrayExpanded(false);
   });
   banner.addEventListener('click', e => {
