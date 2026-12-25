@@ -316,7 +316,7 @@ fn ranked_pages_and_filters_match_python_literal_wildcards_prefixes_and_limits()
                 "q={q},offset={offset}"
             );
             assert_eq!(
-                analytics::ranked_servers(h.archive(), offset, limit, q).unwrap(),
+                analytics::ranked_servers(h.archive(), offset, limit, q, false).unwrap(),
                 get(
                     &mut h,
                     &format!("/api/stats/servers?offset={offset}&limit={limit}&q={encoded}")
@@ -355,7 +355,7 @@ fn ranked_pages_and_filters_match_python_literal_wildcards_prefixes_and_limits()
             422
         );
         assert_eq!(
-            analytics::ranked_servers(h.archive(), offset, limit, &q)
+            analytics::ranked_servers(h.archive(), offset, limit, &q, false)
                 .unwrap_err()
                 .downcast_ref::<HttpError>()
                 .unwrap()

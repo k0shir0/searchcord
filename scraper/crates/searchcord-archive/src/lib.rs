@@ -3,7 +3,9 @@ mod archive;
 pub mod codec;
 pub mod payload;
 pub mod search;
-pub use archive::{Archive, ArchiveError, ReadSession, SearchOptions, snowflake_day};
+pub use archive::{
+    Archive, ArchiveError, ReadSession, SearchOptions, normalize_filter_id, snowflake_day,
+};
 pub mod media;
 mod presentation;
 pub use presentation::{image_url, search_label, unicode_digits, user_id};

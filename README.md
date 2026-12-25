@@ -52,7 +52,9 @@ approach the bottom. If Searchcord needs to check the archive in chunks, use
 **Search older** to continue.
 
 Profiles start loading archived server activity as soon as you open them. The collector rebuilds its author index once on the first start after this update, which may take longer on large archives.
-4. In **Stats**, explore activity and open the matching messages.
+4. In **Stats**, choose **All servers** or find an archived server by name or ID. Use
+   **Search messages in this server** to open Browse across the server's full archive,
+   or select a contributor, channel, day or month to filter the results.
 
 You can pause a scrape and resume from the last saved page. After restarting
 Searchcord, select the original saved account to resume a paused job.

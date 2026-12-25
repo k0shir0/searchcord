@@ -276,6 +276,87 @@ async fn pause_in_flight_saves_page_reserves_channel_and_requires_original_accou
     f.writer.shutdown().await.unwrap();
 }
 #[tokio::test]
+async fn large_active_queue_preserves_the_committed_page_and_cursor_through_pause() {
+    let page: Vec<_> = (101..=200).rev().map(message).collect();
+    let mut f = Fixture::new(vec![json!(page)], true).await;
+    let channels: Vec<_> = (20..520)
+        .map(|id| json!({"id":id.to_string(),"name":format!("Fixture {id}"),"guild_id":"10","guild_name":"Fixture"}))
+        .collect();
+    let id = f
+        .owner
+        .start(
+            json!(channels),
+            0,
+            false,
+            "account".into(),
+            "fixture".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        f.requests.recv().await.unwrap(),
+        "/api/v10/channels/20/messages?limit=100"
+    );
+    f.owner.pause(&id).await.unwrap();
+    f.release.notify_one();
+    let paused = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = f.owner.snapshot(&id).await.unwrap();
+            if snapshot["paused"] == true {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(paused["channels"], json!(channels));
+    assert_eq!(paused["total_messages"], 100);
+    assert_eq!(paused["rows"][0]["messages"], 100);
+    assert_eq!(f.count(), 100);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), f.requests.recv())
+            .await
+            .is_err()
+    );
+    {
+        let db = rusqlite::Connection::open(&f.path).unwrap();
+        let saved: String = db
+            .query_row(
+                "SELECT state_json FROM collection_jobs WHERE id=?",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        let cursor: String = db
+            .query_row(
+                "SELECT oldest_message_id FROM scrape_cursors WHERE channel_id='20'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved["channels"], paused["channels"]);
+        assert_eq!(saved["total_messages"], paused["total_messages"]);
+        assert_eq!(saved["channel_state"]["before"], cursor);
+        assert_eq!(cursor, message(101)["id"].as_str().unwrap());
+    }
+    f.owner
+        .resume(&id, "account", "fixture".into())
+        .await
+        .unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(10), f.requests.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(next.contains(&format!("before={}", message(101)["id"].as_str().unwrap())));
+    f.owner.stop(&id).await.unwrap();
+    assert_eq!(f.finished(&id).await["total_messages"], 100);
+    assert_eq!(f.count(), 100);
+    f.writer.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn stop_cancels_fetch_and_shutdown_recovers_paused_without_requests() {
     let mut f = Fixture::new(vec![json!([message(1)])], true).await;
     let id = f.start(0).await;

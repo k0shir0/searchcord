@@ -139,11 +139,20 @@ button:disabled { cursor: default; opacity: .45; }
 .pulse-dot, .ch-live-dot, .lm-dot { animation: none; }
 .stats-toolbar { margin-bottom: 20px; }
 #statsStatus:not(:empty) { padding: 12px 0 20px; color: var(--signal); }
+.stats-scope-controls { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 400px),1fr)); gap: 12px 24px; align-items: end; margin-bottom: 20px; }
+.stats-scope-picker { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; min-width: 0; }
+.stats-scope-picker .contributor-search { flex: 1 1 140px; margin: 0; }
+.stats-scope-picker .chart-select { min-width: 0; }
+.stats-scope-picker select { width: min(48vw, 20rem); min-height: 44px; }
+.stats-scope-picker button { min-height: 44px; }
+#statsServerStatus:not(:empty) { color: var(--ink-soft); margin: 0 0 16px; font-size: 12px; }
 .stat-cards { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 16px; margin-bottom: 24px; }
+.stats-scoped .stat-cards { grid-template-columns: repeat(3,minmax(0,1fr)); }
 .stat-card { padding: 22px; border-radius: 0; min-width: 0; background: var(--panel); border: 1px solid var(--rule); }
 .stat-val { font-size: clamp(22px,2.5vw,40px); color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; line-height: 1.2; }
 .stat-lbl { color: var(--ink-soft); margin-top: 12px; }
 .stats-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; align-items: start; margin-bottom: 24px; }
+.stats-scoped .stats-rankings { grid-template-columns: minmax(0,1fr); }
 .stats-server-chart { grid-template-columns: minmax(0,1fr); }
 .stats-server-chart .chart-box { height: 420px; }
 .chart-card { width: 100%; overflow: hidden; }
@@ -164,6 +173,7 @@ button:disabled { cursor: default; opacity: .45; }
 .data-link { background: transparent; border: 0; color: var(--ice); cursor: pointer; text-align: left; font: inherit; padding: 5px 0; text-decoration: underline; text-underline-offset: 4px; }
 .contributor-search { margin-bottom: 16px; }
 .leaderboard { height: 280px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; gap: 8px; padding-right: 8px; }
+.stats-scoped .leaderboard { height: auto; max-height: 280px; }
 .leaderboard:empty { height: 36px; }
 .lb-item { flex-shrink: 0; border-radius: 0; background: var(--paper-deep); min-height: 57px; cursor: pointer; width: 100%; text-align: left; color: var(--ink); padding: 10px 12px; }
 .lb-rank { font-size: 12px; width: 25px; color: var(--ink-soft); }
@@ -246,7 +256,7 @@ body:has(#archiveCompactDialog[open]) .overlay.visible { opacity: 0; }
   .ch-btn { padding: 8px 12px; }
   .qb-right { margin-left: 0; }
   .queue-progress-head { flex-wrap: wrap; }
-  .stat-cards { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+  .stat-cards, .stats-scoped .stat-cards { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
   .stat-card { padding: 16px; }
   .stat-val { font-size: 24px; }
   .chart-card .panel-heading { flex-wrap: wrap; gap: 12px; }

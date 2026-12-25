@@ -5,6 +5,7 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Params, params, params_from_iter,
     types::{Value as SqlValue, ValueRef},
 };
+use searchcord_archive::normalize_filter_id;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -436,9 +437,36 @@ pub fn stats(path: impl AsRef<Path>, days: i64) -> Result<Value> {
         "SELECT key AS date,count FROM stats_counts WHERE kind='day' AND count>0 ORDER BY key",
         [],
     )?;
+    let by_channel = rows(
+        &db,
+        "SELECT ranked.key AS channel_id,channels.name AS channel_name,guilds.name AS guild_name,ranked.count FROM (SELECT key,count FROM stats_counts WHERE kind='channel' AND count>0 ORDER BY count DESC,key LIMIT 20) ranked LEFT JOIN channels ON channels.id=ranked.key LEFT JOIN guilds ON guilds.id=channels.guild_id",
+        [],
+    )?;
+    let by_hour = rows(
+        &db,
+        "SELECT CAST(NULLIF(key,'') AS INTEGER) AS hour,count FROM stats_counts WHERE kind='hour' AND count>0 ORDER BY hour ASC",
+        [],
+    )?;
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let db_size: u64 = [path, Path::new(&wal)]
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
+    add_timeline(
+        json!({"total_messages":total_messages,"total_servers":count("guild"),"total_channels":count("channel"),"total_users":count("author"),
+            "db_size_bytes":db_size,"top_users":top_users,"messages_by_server":by_server,
+            "messages_by_hour":by_hour,"messages_by_channel":by_channel}),
+        &daily,
+        days,
+    )
+}
+
+fn add_timeline(mut stats: Value, daily: &[Value], days: i64) -> Result<Value> {
     let mut weekdays = [0i64; 7];
     let mut months = BTreeMap::<String, i64>::new();
-    for row in &daily {
+    for row in daily {
         let date = row["date"].as_str().ok_or("Invalid cached date")?;
         let parsed = NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
         let count = row["count"].as_i64().unwrap_or(0);
@@ -469,31 +497,116 @@ pub fn stats(path: impl AsRef<Path>, days: i64) -> Result<Value> {
                 .is_some_and(|start| r["date"].as_str().unwrap_or("") >= start)
         })
         .collect();
-    let by_channel = rows(
-        &db,
-        "SELECT ranked.key AS channel_id,channels.name AS channel_name,guilds.name AS guild_name,ranked.count FROM (SELECT key,count FROM stats_counts WHERE kind='channel' AND count>0 ORDER BY count DESC,key LIMIT 20) ranked LEFT JOIN channels ON channels.id=ranked.key LEFT JOIN guilds ON guilds.id=channels.guild_id",
-        [],
-    )?;
-    let by_hour = rows(
-        &db,
-        "SELECT CAST(NULLIF(key,'') AS INTEGER) AS hour,count FROM stats_counts WHERE kind='hour' AND count>0 ORDER BY hour ASC",
-        [],
-    )?;
-    let mut wal = path.as_os_str().to_os_string();
-    wal.push("-wal");
-    let db_size: u64 = [path, Path::new(&wal)]
-        .iter()
-        .filter_map(|p| std::fs::metadata(p).ok())
-        .map(|m| m.len())
-        .sum();
-    Ok(
-        json!({"total_messages":total_messages,"total_servers":count("guild"),"total_channels":count("channel"),"total_users":count("author"),
-        "db_size_bytes":db_size,"top_users":top_users,"messages_by_server":by_server,"messages_by_day":by_day,
-        "messages_by_hour":by_hour,"messages_by_channel":by_channel,
-        "messages_by_weekday":weekdays.iter().enumerate().map(|(day,count)|json!({"day":day,"count":count})).collect::<Vec<_>>(),
-        "messages_by_month":months.iter().map(|(month,count)|json!({"month":month,"count":count})).collect::<Vec<_>>(),
-        "range_start":range_start,"range_end":range_end}),
-    )
+    stats["messages_by_day"] = json!(by_day);
+    stats["messages_by_weekday"] = json!(
+        weekdays
+            .iter()
+            .enumerate()
+            .map(|(day, count)| json!({"day":day,"count":count}))
+            .collect::<Vec<_>>()
+    );
+    stats["messages_by_month"] = json!(
+        months
+            .iter()
+            .map(|(month, count)| json!({"month":month,"count":count}))
+            .collect::<Vec<_>>()
+    );
+    stats["range_start"] = json!(range_start);
+    stats["range_end"] = json!(range_end);
+    Ok(stats)
+}
+
+fn with_server_stats(
+    path: &Path,
+    guild_id: &str,
+    read: impl FnOnce(&Connection, Option<String>) -> Result<Value>,
+) -> Result<Value> {
+    let mut db = connect(path, 5)?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    db.progress_handler(1000, Some(move || Instant::now() > deadline));
+    // Keep the scope, totals and charts on the same snapshot during collection.
+    let tx = db.transaction()?;
+    let result = (|| {
+        let name = tx
+            .query_row("SELECT name FROM guilds WHERE id=?", [guild_id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if name.is_none()
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE guild_id=?)",
+                [guild_id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(http_error(404, "This server is no longer in the archive"));
+        }
+        read(&tx, name)
+    })();
+    match result {
+        Err(error)
+            if error.downcast_ref::<rusqlite::Error>().is_some_and(|e| {
+                e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+            }) =>
+        {
+            Err(http_error(408, "Server statistics took too long"))
+        }
+        result => result,
+    }
+}
+
+pub fn server_stats(path: impl AsRef<Path>, days: i64, guild_id: &str) -> Result<Value> {
+    with_server_stats(path.as_ref(), guild_id, |db, name| {
+        let (total_messages, total_channels, total_users): (i64, i64, i64) = db.query_row(
+            "SELECT COUNT(*),COUNT(DISTINCT channel_id),COUNT(DISTINCT author_id) FROM messages WHERE guild_id=?",
+            [guild_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let by_channel = rows(
+            db,
+            "SELECT CAST(ranked.channel_id AS TEXT) AS channel_id,channels.name AS channel_name,ranked.count
+             FROM (SELECT channel_id,COUNT(*) AS count FROM messages WHERE guild_id=? AND channel_id IS NOT NULL
+                   GROUP BY channel_id ORDER BY count DESC,CAST(channel_id AS TEXT) LIMIT 20) ranked
+             LEFT JOIN channels ON channels.id=CAST(ranked.channel_id AS TEXT)
+             ORDER BY ranked.count DESC,CAST(ranked.channel_id AS TEXT)",
+            [guild_id],
+        )?;
+        // Group by Snowflake UTC hour using the covering guild/index ID pair.
+        let mut statement = db.prepare(
+            "WITH hours AS (
+                SELECT ((id >> 22)+1420070400000)/3600000 AS utc_hour,COUNT(*) AS count
+                FROM messages WHERE guild_id=? GROUP BY utc_hour
+             )
+             SELECT date(utc_hour*3600,'unixepoch'),utc_hour%24,count FROM hours",
+        )?;
+        let mut buckets = statement.query([guild_id])?;
+        let mut days_by_date = BTreeMap::<String, i64>::new();
+        let mut hours = [0i64; 24];
+        while let Some(row) = buckets.next()? {
+            let date: String = row.get(0)?;
+            let hour: usize = row.get(1)?;
+            let count: i64 = row.get(2)?;
+            *days_by_date.entry(date).or_default() += count;
+            hours[hour] += count;
+        }
+        let daily: Vec<_> = days_by_date
+            .into_iter()
+            .map(|(date, count)| json!({"date":date,"count":count}))
+            .collect();
+        let by_hour: Vec<_> = hours
+            .into_iter()
+            .enumerate()
+            .filter(|(_, count)| *count > 0)
+            .map(|(hour, count)| json!({"hour":hour,"count":count}))
+            .collect();
+        add_timeline(
+            json!({"guild_id":guild_id,"guild_name":name,"total_messages":total_messages,
+                "total_channels":total_channels,"total_users":total_users,
+                "messages_by_hour":by_hour,"messages_by_channel":by_channel}),
+            &daily,
+            days,
+        )
+    })
 }
 
 fn validate_page(offset: i64, limit: i64, q: &str) -> Result<()> {
@@ -517,15 +630,56 @@ pub fn contributors(path: impl AsRef<Path>, offset: i64, limit: i64, q: &str) ->
     Ok(json!({"users":users,"has_more":has_more,"offset":offset,"limit":limit}))
 }
 
-pub fn ranked_servers(path: impl AsRef<Path>, offset: i64, limit: i64, q: &str) -> Result<Value> {
+pub fn server_contributors(
+    path: impl AsRef<Path>,
+    guild_id: &str,
+    offset: i64,
+    limit: i64,
+    q: &str,
+) -> Result<Value> {
+    validate_page(offset, limit, q)?;
+    let query = literal(strip(q));
+    with_server_stats(path.as_ref(), guild_id, |db, _| {
+        let mut users = rows(
+            db,
+            "SELECT CAST(ranked.author_id AS TEXT) AS author_id,authors.name AS author_name,ranked.count
+             FROM (SELECT author_id,COUNT(*) AS count FROM messages WHERE guild_id=? AND author_id IS NOT NULL
+                   GROUP BY author_id) ranked LEFT JOIN authors ON authors.id=CAST(ranked.author_id AS TEXT)
+             WHERE (?='' OR authors.name LIKE ? ESCAPE '!' OR CAST(ranked.author_id AS TEXT)=?)
+             ORDER BY ranked.count DESC,CAST(ranked.author_id AS TEXT) LIMIT ? OFFSET ?",
+            params![guild_id, query, format!("%{query}%"), strip(q), limit + 1, offset],
+        )?;
+        let has_more = users.len() > limit as usize;
+        users.truncate(limit as usize);
+        Ok(json!({"users":users,"has_more":has_more,"offset":offset,"limit":limit}))
+    })
+}
+
+pub fn ranked_servers(
+    path: impl AsRef<Path>,
+    offset: i64,
+    limit: i64,
+    q: &str,
+    include_empty: bool,
+) -> Result<Value> {
     validate_page(offset, limit, q)?;
     let query = literal(strip(q));
     let db = connect(path.as_ref(), 5)?;
     let total_messages = total(&db)?;
     let mut servers = rows(
         &db,
-        "SELECT counts.key AS guild_id,guilds.name AS guild_name,counts.count FROM stats_counts counts LEFT JOIN guilds ON guilds.id=counts.key WHERE counts.kind='guild' AND counts.key<>'' AND counts.count>0 AND (?='' OR guilds.name LIKE ? ESCAPE '!' OR counts.key=?) ORDER BY counts.count DESC,counts.key LIMIT ? OFFSET ?",
-        params![query, format!("%{query}%"), strip(q), limit + 1, offset],
+        "WITH ranked AS (
+            SELECT key AS guild_id,count FROM stats_counts WHERE kind='guild' AND key<>'' AND count>0
+            UNION ALL
+            SELECT id,0 FROM guilds WHERE ?6 AND id<>'' AND NOT EXISTS (
+                SELECT 1 FROM stats_counts WHERE kind='guild' AND key=guilds.id AND count>0
+            )
+        )
+        SELECT ranked.guild_id,guilds.name AS guild_name,ranked.count
+        FROM ranked LEFT JOIN guilds ON guilds.id=ranked.guild_id
+        WHERE (?1='' OR guilds.name LIKE ?2 ESCAPE '!' OR ranked.guild_id=?3)
+        ORDER BY ranked.count DESC,ranked.guild_id LIMIT ?4 OFFSET ?5",
+        params![query, format!("%{query}%"), strip(q), limit + 1, offset, include_empty],
     )?;
     let has_more = servers.len() > limit as usize;
     servers.truncate(limit as usize);
@@ -803,16 +957,28 @@ pub fn counted_search(
         values.push(SqlValue::Text(format!("%{literal}%")));
     }
     let filters = [
-        ("guild", "guild_id = ?", &options.guild_id),
-        ("channel", "channel_id = ?", &options.channel_id),
-        ("author", "author_id = ?", &options.author_id),
+        (
+            "guild",
+            "guild_id = ?",
+            normalize_filter_id(options.guild_id.as_deref())?,
+        ),
+        (
+            "channel",
+            "channel_id = ?",
+            normalize_filter_id(options.channel_id.as_deref())?,
+        ),
+        (
+            "author",
+            "author_id = ?",
+            normalize_filter_id(options.author_id.as_deref())?,
+        ),
     ];
     let mut active = vec![];
-    for (kind, condition, value) in filters {
-        if let Some(value) = value.as_deref().filter(|s| !s.is_empty()) {
+    for (kind, condition, value) in &filters {
+        if let Some(value) = value.as_deref() {
             conditions.push(condition);
             values.push(SqlValue::Text(value.to_owned()));
-            active.push((kind, value));
+            active.push((*kind, value));
         }
     }
     let lower = options

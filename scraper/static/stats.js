@@ -3,17 +3,35 @@
 let statsData;
 let statsRequest = 0;
 let statsController;
+let statsGuild = '';
+let statsGuildName;
+const statsServerLookup = {servers: [], controller: null, append: true};
 const contributorState = {offset: 0, more: true, busy: false, request: 0, peak: 1, controller: null};
 const serverState = {offset: 0, more: true, busy: false, request: 0, peak: 1, controller: null};
 const chartPalette = ['#8abde8', '#8dd8b0', '#c2b5ec', '#7c9fb8', '#68ab97', '#a39ac4'];
 
 function initStats() {
-  $('refreshStats').addEventListener('click', () => loadStats(true));
+  $('refreshStats').addEventListener('click', () => { loadStats(true); loadStatsServerOptions(); });
   $('statsRange').addEventListener('change', () => loadStats(false));
   $('timelineType').addEventListener('change', () => { if (statsData) renderStatsCharts(statsData); });
   $('serverChartType').addEventListener('change', () => { if (statsData) renderStatsCharts(statsData); });
   $('moreContributors').addEventListener('click', () => loadContributors(false));
   $('moreServers').addEventListener('click', () => loadServers(false));
+  $('statsServer').addEventListener('change', event => selectStatsServer(event.target.value));
+  $('moreStatsServers').addEventListener('click', () => loadStatsServerOptions(statsServerLookup.append));
+  $('statsMessageSearch').addEventListener('submit', event => {
+    event.preventDefault();
+    statsDrilldown({q: $('statsMessageQuery').value.trim()}, true);
+  });
+  let lookupTimer;
+  $('statsServerQuery').addEventListener('input', () => {
+    clearTimeout(lookupTimer);
+    statsServerLookup.controller?.abort();
+    statsServerLookup.servers = [];
+    $('moreStatsServers').hidden = true;
+    renderStatsServerOptions();
+    lookupTimer = setTimeout(loadStatsServerOptions, 220);
+  });
   $('serverLeaderboard').addEventListener('scroll', () => {
     const list = $('serverLeaderboard');
     if (list.scrollHeight - list.scrollTop - list.clientHeight < 80) loadServers(false);
@@ -42,22 +60,126 @@ function initStats() {
   });
 }
 
+function statsViewUrl() {
+  const params = new URLSearchParams();
+  if (statsGuild) params.set('stats_guild_id', statsGuild);
+  return `${location.pathname}${statsGuild ? '?' + params : ''}#stats`;
+}
+
+function selectStatsServer(id) {
+  const name = statsServerLookup.servers.find(server => server.guild_id === id)?.guild_name;
+  setStatsScope(id, name);
+  if (!id && $('statsServerQuery').value) {
+    $('statsServerQuery').value = '';
+    loadStatsServerOptions();
+  }
+  history.replaceState({view: 'stats'}, '', statsViewUrl());
+  $('statsServer').focus();
+  loadStats();
+}
+
+function statsScopeFromUrl() {
+  return new URLSearchParams(location.search).get('stats_guild_id') || '';
+}
+
+function openStats() {
+  setStatsScope(statsScopeFromUrl());
+  loadStats();
+  loadStatsServerOptions();
+}
+
+function setStatsScope(id, name) {
+  if (id === statsGuild) return;
+  statsGuild = id;
+  statsGuildName = name;
+  statsData = undefined;
+  $('statsContent').hidden = true;
+  $('statsMessageSearch').hidden = true;
+  $('statsMessageQuery').value = '';
+  $('contributorSearch').value = '';
+  $('statsTitle').textContent = id ? 'Server statistics' : 'Archive statistics';
+  $('statsTotalsTitle').textContent = id ? 'Server totals' : 'Archive totals';
+  $('view-stats').classList.toggle('stats-scoped', !!id);
+  document.querySelectorAll('[data-global-stats]').forEach(section => { section.hidden = !!id; });
+  serverState.controller?.abort();
+  ++serverState.request;
+  serverState.busy = false;
+  serverState.more = false;
+  renderStatsServerOptions();
+}
+
+function renderStatsServerOptions() {
+  const select = $('statsServer');
+  const options = [new Option('All servers', '')];
+  const servers = statsServerLookup.servers;
+  if (statsGuild && !servers.some(server => server.guild_id === statsGuild)) {
+    options.push(new Option(statsGuildName ? `${statsGuildName} · ${statsGuild}` : statsGuild, statsGuild));
+  }
+  for (const {guild_id, guild_name} of servers) {
+    options.push(new Option(`${guild_name || 'Unknown server'} · ${guild_id}`, guild_id));
+  }
+  select.replaceChildren(...options);
+  select.value = statsGuild;
+}
+
+async function loadStatsServerOptions(append = false) {
+  statsServerLookup.controller?.abort();
+  const controller = new AbortController();
+  statsServerLookup.controller = controller;
+  const button = $('moreStatsServers');
+  button.disabled = true;
+  const q = $('statsServerQuery').value.trim();
+  const params = new URLSearchParams({q, offset: append ? statsServerLookup.servers.length : 0, limit: 50, include_empty: true});
+  try {
+    const data = await api(`/api/stats/servers?${params}`, {signal: controller.signal});
+    if (controller.signal.aborted) return;
+    statsServerLookup.servers = append ? statsServerLookup.servers.concat(data.servers) : data.servers;
+    renderStatsServerOptions();
+    const matches = statsServerLookup.servers.length;
+    $('statsServerStatus').textContent = q
+      ? (matches ? `${n(matches)} matching ${matches === 1 ? 'server' : 'servers'} loaded` : 'No matching servers')
+      : '';
+    statsServerLookup.append = true;
+    button.textContent = 'load more';
+    button.hidden = !data.has_more;
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    statsServerLookup.append = append;
+    $('statsServerStatus').textContent = 'Could not load the server selector.';
+    button.textContent = 'retry';
+    button.hidden = false;
+  } finally {
+    if (!controller.signal.aborted) button.disabled = false;
+  }
+}
+
 async function loadStats(resetContributors = true) {
   statsController?.abort();
   statsController = new AbortController();
   const request = ++statsRequest;
   $('statsStatus').textContent = 'Loading archive statistics…';
   $('view-stats').setAttribute('aria-busy', 'true');
-  if (resetContributors) { loadContributors(true); loadServers(true); }
+  if (resetContributors) {
+    loadContributors(true);
+    if (!statsGuild) loadServers(true);
+  }
+  const params = new URLSearchParams({days: $('statsRange').value});
+  if (statsGuild) params.set('guild_id', statsGuild);
   try {
-    const data = await api(`/api/stats?days=${encodeURIComponent($('statsRange').value)}`, {signal: statsController.signal});
+    const data = await api(`/api/stats?${params}`, {signal: statsController.signal});
     if (request !== statsRequest) return;
     statsData = data;
     for (const [id, key] of [['sTotal','total_messages'], ['sServers','total_servers'], ['sChannels','total_channels'], ['sUsers','total_users']]) {
+      if (!(key in data)) continue;
       $(id).textContent = Intl.NumberFormat(undefined, {notation:'compact', maximumFractionDigits:1}).format(data[key]);
       $(id).title = n(data[key]);
     }
-    $('sDbSize').textContent = fmtBytes(data.db_size_bytes);
+    if (statsGuild) {
+      statsGuildName = data.guild_name;
+      if (!statsServerLookup.servers.some(server => server.guild_id === statsGuild)) renderStatsServerOptions();
+      $('statsMessageSearch').hidden = false;
+    } else $('sDbSize').textContent = fmtBytes(data.db_size_bytes);
+    $('statsContent').hidden = false;
     renderStatsCharts(data);
     $('statsStatus').textContent = typeof Chart === 'undefined' ? 'Charts could not load. The data tables below remain available.' : '';
   } catch (error) {
@@ -68,6 +190,7 @@ async function loadStats(resetContributors = true) {
 }
 
 async function loadServers(reset = false) {
+  if (statsGuild) return;
   if (!reset && (serverState.busy || !serverState.more)) return;
   if (reset) {
     serverState.controller?.abort();
@@ -86,11 +209,11 @@ async function loadServers(reset = false) {
     if (reset) serverState.peak = data.servers[0]?.count || 1;
     data.servers.forEach((server, index) => {
       const row = ce('button', 'lb-item'); row.type = 'button';
-      row.title = `Search messages in ${server.guild_name || server.guild_id}`;
+      row.title = `View statistics for ${server.guild_name || server.guild_id}`;
       const share = data.total_messages ? 100 * server.count / data.total_messages : 0;
       const shareLabel = share > 0 && share < 0.1 ? '&lt;0.1%' : `${share.toFixed(1)}%`;
       row.innerHTML = `<span class="lb-rank">${n(serverState.offset + index + 1)}</span><span class="lb-info"><span class="lb-name">${esc(server.guild_name || 'Unknown server')}</span><span class="lb-uid">${esc(server.guild_id)}</span></span><span class="lb-bar-wrap" aria-hidden="true"><span class="lb-bar" style="display:block;width:${Math.min(100, 100 * server.count / serverState.peak)}%"></span></span><span class="lb-count">${n(server.count)}<small>${shareLabel} of archive</small></span>`;
-      row.addEventListener('click', () => statsDrilldown({guild_id: server.guild_id}));
+      row.addEventListener('click', () => selectStatsServer(server.guild_id));
       $('serverLeaderboard').appendChild(row);
     });
     serverState.offset += data.servers.length;
@@ -120,6 +243,7 @@ async function loadContributors(reset = false) {
   $('moreContributors').disabled = true;
   $('contributorStatus').textContent = 'Loading contributors…';
   const params = new URLSearchParams({offset: contributorState.offset, limit: 50, q: $('contributorSearch').value.trim()});
+  if (statsGuild) params.set('guild_id', statsGuild);
   try {
     const data = await api(`/api/stats/contributors?${params}`, {signal: contributorState.controller.signal});
     if (request !== contributorState.request) return;
@@ -145,19 +269,27 @@ async function loadContributors(reset = false) {
   }
 }
 
-async function statsDrilldown(filters) {
+async function statsDrilldown(filters, showFilters = false) {
+  if (statsGuild) {
+    filters = {guild_id: statsGuild, ...filters};
+  }
   for (const id of Object.values(searchFields)) { $(id).value = ''; $(id).setCustomValidity(''); $(id).removeAttribute('aria-invalid'); }
   for (const [key, value] of Object.entries(filters)) $(searchFields[key]).value = value;
+  if (showFilters) {
+    $('fGuild').value = [...S.guildMap].find(([, id]) => id === filters.guild_id)?.[0] || filters.guild_id;
+  }
   populateChannelFilter(filters.guild_id || '');
-  setFilterTrayExpanded(false);
-  await doSearch(1, true);
+  setFilterTrayExpanded(showFilters);
+  await doSearch(1, !showFilters);
 }
 
 function renderStatsCharts(data) {
-  const servers = data.messages_by_server;
-  drawStatsChart('chartByServer', $('serverChartType').value, servers.map(row => row.guild_name || 'Direct messages'), servers.map(row => row.count), {
-    horizontal: true, actions: servers.map(row => row.guild_id ? () => statsDrilldown({guild_id: row.guild_id}) : null),
-  });
+  if (data.messages_by_server) {
+    const servers = data.messages_by_server;
+    drawStatsChart('chartByServer', $('serverChartType').value, servers.map(row => row.guild_name || 'Direct messages'), servers.map(row => row.count), {
+      horizontal: true, actions: servers.map(row => row.guild_id ? () => selectStatsServer(row.guild_id) : null),
+    });
+  }
   const channels = data.messages_by_channel;
   drawStatsChart('chartByChannel', 'bar', channels.map(row => `#${row.channel_name || row.channel_id}`), channels.map(row => row.count), {
     horizontal: true, actions: channels.map(row => () => statsDrilldown({channel_id: row.channel_id})),
