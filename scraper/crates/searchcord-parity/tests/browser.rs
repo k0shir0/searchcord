@@ -469,7 +469,8 @@ fn server_stats_and_full_archive_search_work_in_the_native_browser() {
     browser.navigate(&format!(
         "{origin}/?q=alpha&guild_id=10&channel_id=20&author_id=30&cursor=true#browse"
     ));
-    browser.wait("return document.querySelector('#searchResults').textContent.includes('shared fixture alpha') && !document.querySelector('#nextPage').disabled");
+    // The background count adds numbered buttons ahead of Next.
+    browser.wait("return document.querySelector('#searchResults').textContent.includes('shared fixture alpha') && document.querySelector('#pageNumber').textContent==='Page 1 of 2' && !document.querySelector('#searchResults').hasAttribute('aria-busy')");
     browser.click("#nextPage");
     browser.wait("return new URL(location.href).searchParams.get('page')==='2' && document.querySelector('#resultsStatus').textContent.includes('Page 2')");
     browser.click(".tab[data-view='stats']");
