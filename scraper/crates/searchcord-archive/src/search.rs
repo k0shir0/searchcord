@@ -294,22 +294,18 @@ fn packed_scope(
             scope.parameters.push(SqlValue::Integer(reference));
             scope.has_author = true;
         } else {
+            let sources = format!("SELECT ref FROM message_sources WHERE {column}=?");
             let references = ids(
                 db,
-                &format!("SELECT ref FROM message_sources WHERE {column}=?"),
+                &format!("{sources} LIMIT 2"),
                 &[SqlValue::Text(value.clone())],
             )?;
             if references.is_empty() {
                 return Ok(None);
             }
             scope.multi_source |= references.len() > 1;
-            scope.conditions.push(format!(
-                "m.source_id IN ({})",
-                vec!["?"; references.len()].join(",")
-            ));
-            scope
-                .parameters
-                .extend(references.into_iter().map(SqlValue::Integer));
+            scope.conditions.push(format!("m.source_id IN ({sources})"));
+            scope.parameters.push(SqlValue::Text(value.clone()));
         }
         scope.selective |=
             filter_count(db, kind, value)?.is_some_and(|n| n <= SELECTIVE_FILTER_LIMIT);
@@ -475,6 +471,7 @@ pub(crate) fn count(
     } else {
         let (mut conditions, mut parameters) = standard_bounds(query);
         add_standard_filters(query, &mut conditions, &mut parameters);
+        let mut relation = "messages";
         let mut scoped_match = None;
         if let Some(matched) = trigram_query(q) {
             if let Some((index, scope_count)) = standard_scope_index(db, query)? {
@@ -487,14 +484,13 @@ pub(crate) fn count(
                 };
                 scoped_match = Some((index, probe_limit, matched));
             } else {
-                conditions.push(
-                    "rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)".into(),
-                );
+                relation = "messages_fts CROSS JOIN messages ON messages.rowid=messages_fts.rowid";
+                conditions.push("messages_fts MATCH ?".into());
                 parameters.push(SqlValue::Text(matched));
             }
         }
         if !q.is_empty() {
-            conditions.push("content LIKE ? ESCAPE '!'".into());
+            conditions.push("messages.content LIKE ? ESCAPE '!'".into());
             parameters.push(SqlValue::Text(format!("%{}%", like_literal(q))));
         }
         if let Some((index, probe_limit, matched)) = scoped_match {
@@ -507,7 +503,7 @@ pub(crate) fn count(
                 &parameters,
             );
         }
-        ("messages", conditions, parameters)
+        (relation, conditions, parameters)
     };
     if conditions.is_empty() {
         return db.query_row(&format!("SELECT COUNT(*) FROM {relation}"), [], |r| {
@@ -643,32 +639,64 @@ pub fn standard_search(db: &Connection, query: &Query) -> rusqlite::Result<Page>
     let take = query.limit + 1;
     let mut scan_cursor = None;
     let candidates = if let Some(offset) = query.offset {
-        let source = if let Some(matched) = trigram_query(q) {
-            if let Some((index, _)) = standard_scope_index(db, query)? {
+        let matched = trigram_query(q);
+        let index = if matched.is_some() {
+            standard_scope_index(db, query)?
+        } else {
+            None
+        };
+        // Probe only the newest bounded slice. An incomplete page proves
+        // nothing about older rows, so fall back to the full indexed query.
+        let recent = if matched.is_some() && index.is_none() && offset <= 500 {
+            let mut params = bound_params.clone();
+            params.extend(parameters.clone());
+            params.extend([
+                SqlValue::Text(literal.clone()),
+                SqlValue::Integer(take as i64),
+                SqlValue::Integer(offset),
+            ]);
+            ids(
+                db,
+                &format!(
+                    "SELECT id FROM (
+                SELECT id,content,channel_id,guild_id,author_id FROM messages
+                WHERE {bound_condition} ORDER BY id DESC LIMIT 1024
+            ) WHERE {condition} AND content LIKE ? ESCAPE '!' ORDER BY id DESC LIMIT ? OFFSET ?"
+                ),
+                &params,
+            )?
+        } else {
+            vec![]
+        };
+        if recent.len() == take {
+            recent
+        } else {
+            let source = if let Some((index, _)) = index {
                 format!("messages INDEXED BY {index}")
             } else {
-                conditions.push(
-                    "rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)".into(),
-                );
-                parameters.push(SqlValue::Text(matched));
+                if let Some(matched) = matched {
+                    conditions.push(
+                        "rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)"
+                            .into(),
+                    );
+                    parameters.push(SqlValue::Text(matched));
+                }
                 "messages".into()
+            };
+            if !q.is_empty() {
+                conditions.push("content LIKE ? ESCAPE '!'".into());
+                parameters.push(SqlValue::Text(literal));
             }
-        } else {
-            "messages".into()
-        };
-        if !q.is_empty() {
-            conditions.push("content LIKE ? ESCAPE '!'".into());
-            parameters.push(SqlValue::Text(literal));
+            parameters.extend([SqlValue::Integer(take as i64), SqlValue::Integer(offset)]);
+            ids(
+                db,
+                &format!(
+                    "SELECT id FROM {source} WHERE {} ORDER BY id DESC LIMIT ? OFFSET ?",
+                    where_sql(&conditions)
+                ),
+                &parameters,
+            )?
         }
-        parameters.extend([SqlValue::Integer(take as i64), SqlValue::Integer(offset)]);
-        ids(
-            db,
-            &format!(
-                "SELECT id FROM {source} WHERE {} ORDER BY id DESC LIMIT ? OFFSET ?",
-                where_sql(&conditions)
-            ),
-            &parameters,
-        )?
     } else if query.scan {
         let mut params = bound_params;
         params.push(SqlValue::Integer(query.window as i64 - 1));

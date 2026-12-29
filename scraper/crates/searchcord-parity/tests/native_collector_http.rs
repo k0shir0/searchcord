@@ -938,7 +938,7 @@ fn message_refresh_requires_exact_missing_code_and_confirmed_channel_access() {
 }
 
 #[test]
-fn archived_images_redirect_to_verified_local_media_and_clear_only_owned_files() {
+fn archived_images_redirect_to_verified_local_media_and_clear_preserves_sibling_media() {
     use sha2::{Digest, Sha256};
     let h = python();
     let rt = runtime();
@@ -949,7 +949,21 @@ fn archived_images_redirect_to_verified_local_media_and_clear_only_owned_files()
         let image=request(&http,"GET",&format!("/api/images/{id}/0"),Value::Null).await;assert_eq!(image["status"],302);assert_eq!(image["headers"]["location"],format!("/api/media/{key}"));
         let media=request(&http,"GET",&format!("/api/media/{key}"),Value::Null).await;assert_eq!(media["body"],"synthetic-media");assert_eq!(media["headers"]["content-security-policy"],"default-src 'none'; sandbox");assert_eq!(media["headers"]["cache-control"],"private, no-store");
         std::fs::write(directory.join(format!("{key}.bin")),b"corrupt").unwrap();assert_eq!(request(&http,"GET",&format!("/api/media/{key}"),Value::Null).await["status"],404);
-        assert_eq!(request(&http,"DELETE","/api/messages?confirm=true",Value::Null).await["status"],200);assert!(!directory.join(format!("{key}.bin")).exists());assert!(!directory.join(format!("{key}.json")).exists());assert!(directory.join("keep.txt").exists());assert!(fixture.requests.lock().unwrap().is_empty());
+        std::fs::write(directory.join(format!("{key}.bin")),bytes).unwrap();
+        let sibling=h.archive().with_file_name("sibling.db");
+        let db=rusqlite::Connection::open(&sibling).unwrap();
+        db.execute_batch("CREATE TABLE messages(image_urls TEXT)").unwrap();
+        let other="https://cdn.discordapp.com/attachments/20/2/other.png";
+        let other_key=searchcord_archive::media::media_key(other).unwrap();
+        for ext in ["bin","json"] {
+            std::fs::copy(directory.join(format!("{key}.{ext}")),directory.join(format!("{other_key}.{ext}"))).unwrap();
+        }
+        db.execute("INSERT INTO messages VALUES (?),(?)",[url,other]).unwrap();
+        assert_eq!(request(&http,"DELETE","/api/messages?confirm=true",Value::Null).await["status"],200);
+        for asset in [url,other] {
+            assert_eq!(searchcord_archive::media::status(&sibling,asset,true)["status"],"saved");
+        }
+        assert!(directory.join("keep.txt").exists());assert!(fixture.requests.lock().unwrap().is_empty());
         app.shutdown().await.unwrap();app.writer.shutdown().await.unwrap();server.abort();
     });
 }

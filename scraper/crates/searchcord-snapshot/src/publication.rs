@@ -4,7 +4,6 @@ use searchcord_archive::{codec, image_url, media};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::HashSet,
     fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
@@ -28,20 +27,42 @@ pub fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
     }
     Ok(resolved)
 }
-struct OwnedFiles {
-    directory: Option<PathBuf>,
-    files: Vec<PathBuf>,
+// Keep both the deduplication index and the rollback list in a private
+// temporary SQLite file. Never recursively remove a directory others can use.
+struct MediaExport {
+    directory: PathBuf,
+    journal: Connection,
     armed: bool,
 }
-impl Drop for OwnedFiles {
+impl MediaExport {
+    fn create(&self, path: &Path) -> Result<fs::File> {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| SnapshotError("Invalid media filename".into()))?;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        if let Err(error) = self.journal.execute("INSERT INTO owned VALUES (?)", [name]) {
+            drop(file);
+            let _ = fs::remove_file(path);
+            return Err(error.into());
+        }
+        Ok(file)
+    }
+}
+impl Drop for MediaExport {
     fn drop(&mut self) {
         if self.armed {
-            for file in self.files.iter().rev() {
-                let _ = fs::remove_file(file);
+            if let Ok(mut stmt) = self.journal.prepare("SELECT name FROM owned")
+                && let Ok(names) = stmt.query_map([], |r| r.get::<_, String>(0))
+            {
+                for name in names.flatten() {
+                    let _ = fs::remove_file(self.directory.join(name));
+                }
             }
-            if let Some(directory) = &self.directory {
-                let _ = fs::remove_dir(directory);
-            }
+            let _ = fs::remove_dir(&self.directory);
         }
     }
 }
@@ -74,12 +95,20 @@ pub fn publish_with_hooks(
         .to_os_string();
     name.push(".building");
     let temporary = destination.with_file_name(name);
+    let parent = destination
+        .parent()
+        .ok_or_else(|| SnapshotError("Invalid destination".into()))?;
+    fs::create_dir_all(parent)?;
+    {
+        let probe = tempfile::tempdir_in(parent)?;
+        fs::File::create(probe.path().join("source"))?;
+        fs::hard_link(probe.path().join("source"), probe.path().join("link")).map_err(|e| {
+            SnapshotError(format!("Snapshot destination must support hard links: {e}"))
+        })?;
+        probe.close()?;
+    }
     let mut report = build_database_with_hook(&source, &temporary, block_rows, progress)?;
-    let cleanup = OwnedFiles {
-        directory: None,
-        files: vec![temporary.clone()],
-        armed: true,
-    };
+    let cleanup = tempfile::TempPath::from_path(temporary.clone());
     before_publish(&destination)?;
     let stamp = fs::metadata(&source)?;
     report.source_main_file_unchanged = source_stamp == (stamp.len(), stamp.modified()?);
@@ -128,10 +157,15 @@ pub fn export_media_with_hook(
         builder.mode(0o700);
         builder
     };
+    let journal = Connection::open("")?;
+    journal.execute_batch(
+        "CREATE TABLE seen(key TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TABLE owned(name TEXT NOT NULL);",
+    )?;
     builder.create(&directory)?;
-    let mut cleanup = OwnedFiles {
-        directory: Some(directory.clone()),
-        files: vec![],
+    let mut cleanup = MediaExport {
+        directory: directory.clone(),
+        journal,
         armed: true,
     };
     let db = Connection::open_with_flags(
@@ -140,14 +174,17 @@ pub fn export_media_with_hook(
     )?;
     codec::install_reader(&db)?;
     let mut report = MediaReport::default();
-    let mut seen = HashSet::new();
+    let mut buffer = vec![0_u8; 1024 * 1024];
     let source_directory = media::directory(source);
     {
+        let mut seen = cleanup
+            .journal
+            .prepare("INSERT OR IGNORE INTO seen VALUES (?)")?;
         let mut copy = |url: &str| -> Result<()> {
             let Some(key) = media::media_key(url) else {
                 return Ok(());
             };
-            if !seen.insert(key.clone()) {
+            if seen.execute([&key])? == 0 {
                 return Ok(());
             }
             let data = media::status(source, url, true);
@@ -163,12 +200,7 @@ pub fn export_media_with_hook(
             );
             {
                 let mut original = fs::File::open(&source_path)?;
-                let mut output = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)?;
-                cleanup.files.push(path.clone());
-                let mut buffer = vec![0_u8; 1024 * 1024];
+                let mut output = cleanup.create(&path)?;
                 loop {
                     let n = original.read(&mut buffer)?;
                     if n == 0 {
@@ -187,11 +219,7 @@ pub fn export_media_with_hook(
                 ));
             }
             let manifest = directory.join(format!("{key}.json"));
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&manifest)?;
-            cleanup.files.push(manifest);
+            let mut file = cleanup.create(&manifest)?;
             serde_json::to_writer(&mut file, &data)?;
             file.flush()?;
             report.copied += 1;

@@ -417,7 +417,7 @@ function initSettings() {
     const clear = $('clearDb');
     if (!clear.classList.contains('pending-confirm')) {
       clear.classList.add('pending-confirm');
-      clear.textContent = 'confirm removal of messages, profiles and cached media';
+      clear.textContent = 'confirm removal of messages and profiles (media kept)';
       return;
     }
     clear.classList.remove('pending-confirm');
@@ -433,7 +433,7 @@ function initSettings() {
       await Promise.all([loadDbStats(), loadSearchFilters()]);
       if (activeView === 'stats') await loadStats(true);
     } catch (error) { $('dbStats').textContent = `Could not clear archive: ${error.message}`; }
-    finally { clear.disabled = false; clear.textContent = 'Clear All Data'; }
+    finally { clear.disabled = false; clear.textContent = 'Clear archive rows'; }
   });
 }
 
@@ -725,7 +725,7 @@ function closeSettings() {
   $('clearTokens').classList.remove('pending-confirm');
   if (!$('clearTokens').disabled) $('clearTokens').textContent = 'remove all saved tokens';
   $('clearDb').classList.remove('pending-confirm');
-  if (!$('clearDb').disabled) $('clearDb').textContent = 'Clear All Data';
+  if (!$('clearDb').disabled) $('clearDb').textContent = 'Clear archive rows';
   $('menuBtn').classList.remove('open');
   $('overlay').classList.remove('visible');
   $('settingsPanel').classList.remove('open');
@@ -1796,6 +1796,7 @@ function restoreBrowse() {
   }
   const requestedPage = Number(params.get('page'));
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  params.set('cursor', 'true');
   if (params.get('cursor') === 'true') {
     if (params.has('before')) searchCursors[page - 1] = params.get('before');
     else if (page > 1 && !params.has('offset')) params.set('offset', (page - 1) * SEARCH_PAGE_SIZE);
@@ -1866,6 +1867,7 @@ async function doSearch(page, shouldScroll = false, reuseSubmitted = false, exac
   try {
     const data = await searchPages.load(target, searchController.signal);
     if (request !== searchRequest) return;
+    searchPages.pin(data, target, url);
     if (submittedSearch.get('scan') === 'true' && target.has('offset')) searchCursors = [null];
     submittedSearch = target;
     S.searchPage = page;
@@ -1896,21 +1898,6 @@ async function doSearch(page, shouldScroll = false, reuseSubmitted = false, exac
   }
 }
 
-function messageAvatar(authorId, avatarUrl) {
-  let hash = 0;
-  for (const char of String(authorId)) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  const avatar = ce('div', `message-avatar avatar-${'abcdef'[hash % 6]}`);
-  avatar.setAttribute('aria-hidden', 'true');
-  const fallback = () => { avatar.innerHTML = '<span class="shape-one"></span><span class="shape-two"></span><span class="shape-three"></span><span class="shape-four"></span>'; };
-  fallback();
-  if (avatarUrl) {
-    const img = new Image(); img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
-    img.onload = () => avatar.replaceChildren(img);
-    img.onerror = fallback; avatar.appendChild(img); img.src = avatarUrl;
-  }
-  return avatar;
-}
-
 const resultDate = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 
 function renderResults(data, query) {
@@ -1935,8 +1922,7 @@ function renderResults(data, query) {
     const id = ce('span', 'message-id'); id.textContent = `id: ${msg.author_id}`;
     heading.append(author, time, location, id);
     const text = ce('p', 'result-copy');
-    if (msg.content && regex) text.innerHTML = highlight(msg.content, regex);
-    else text.textContent = msg.content || '(no text content)';
+    putText(text, msg.content || '(no text content)', msg.content && regex);
     content.append(heading, text);
     if (msg.attachment_files?.length || msg.attachments?.length) {
       const attachments = ce('div', 'rc-attachments');
@@ -2256,20 +2242,6 @@ function esc(s)          { return String(s ?? '').replace(/&/g,'&amp;').replace(
 function n(x)            { return Number(x).toLocaleString(); }
 function initial(name)   { return (name || '?').replace(/^The\s+/i,'').charAt(0).toUpperCase(); }
 function spinnerHTML()   { return '<div class="spinner-wrap"><div class="spinner"></div></div>'; }
-
-// Match on the raw text, then escape each piece — highlighting escaped HTML
-// instead would let a query like "amp" or "lt" match inside an entity and
-// tear it apart on screen.
-function highlight(raw, regex) {
-  let out = '';
-  let last = 0;
-  let m;
-  while ((m = regex.exec(raw))) {
-    out += esc(raw.slice(last, m.index)) + `<mark>${esc(m[0])}</mark>`;
-    last = m.index + m[0].length;
-  }
-  return out + esc(raw.slice(last));
-}
 
 async function api(url, opts = {}) {
   const init = { method: opts.method || 'GET', headers: {}, signal: opts.signal, priority: opts.priority };

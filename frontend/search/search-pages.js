@@ -2,6 +2,42 @@
 
 const SEARCH_PAGE_SIZE = 50;
 
+function messageAvatar(authorId, avatarUrl) {
+  let hash = 0;
+  for (const char of String(authorId)) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  const avatar = document.createElement('div');
+  avatar.className = `message-avatar avatar-${'abcdef'[hash % 6]}`;
+  avatar.setAttribute('aria-hidden', 'true');
+  const fallback = () => { avatar.innerHTML = '<span class="shape-one"></span><span class="shape-two"></span><span class="shape-three"></span><span class="shape-four"></span>'; };
+  fallback();
+  if (avatarUrl) {
+    const img = new Image(); img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
+    img.onload = () => avatar.replaceChildren(img);
+    img.onerror = fallback; avatar.appendChild(img); img.src = avatarUrl;
+  }
+  return avatar;
+}
+
+// Keep all text inert and bound the number of nodes even for repeated hits.
+function putText(parent, text, regex) {
+  if (!regex) { parent.textContent = text; return; }
+  regex.lastIndex = 0;
+  let end = 0;
+  let match = regex.exec(text);
+  for (let spans = 0; match && spans < 64; spans++) {
+    const start = match.index;
+    if (start > end) parent.append(document.createTextNode(text.slice(end, start)));
+    do {
+      end = regex.lastIndex;
+      match = regex.exec(text);
+    } while (match && match.index === end);
+    const mark = document.createElement('mark');
+    mark.textContent = text.slice(start, end);
+    parent.append(mark);
+  }
+  if (end < text.length) parent.append(document.createTextNode(text.slice(end)));
+}
+
 // Shared by Browse and the read-only search viewer.
 class SearchPages {
   constructor(pagination, status, fetchPage, navigate) {
@@ -118,6 +154,8 @@ class SearchPages {
     this.countUnavailable = false;
     this.total = null;
     this.pages.clear();
+    this.visible = null;
+    this.changed = false;
   }
 
   cancelPrefetch() {
@@ -150,7 +188,18 @@ class SearchPages {
     observer.observe(this.pagination);
   }
 
+  pin(data, params, address) {
+    if (data.max_id == null) return;
+    const generation = params.get('generation') || data.generation;
+    this.changed ||= generation !== data.generation;
+    for (const query of [params, address]) {
+      query.set('max_id', data.max_id);
+      query.set('generation', generation);
+    }
+  }
+
   async load(params, signal) {
+    params.set('stable', 'true');
     signal.throwIfAborted();
     const key = this.key(params);
     const pending = this.pending?.key === key ? this.pending : null;
@@ -188,6 +237,17 @@ class SearchPages {
       : this.countUnavailable && this.total == null ? ' · Total unavailable'
       : this.total == null ? ' · Counting…' : '';
     this.status.textContent = `${count} · ${position}${detail}`;
+    if (this.changed) {
+      const refresh = this.button('Refresh results');
+      refresh.addEventListener('click', () => {
+        const url = new URL(location.href);
+        const scope = url.searchParams.get('scope_before');
+        for (const key of ['max_id', 'generation', 'page', 'offset', 'before', 'scan']) url.searchParams.delete(key);
+        if (scope) url.searchParams.set('before', scope);
+        location.assign(url);
+      });
+      this.status.append(' · Archive changed. ', refresh);
+    }
     this.renderPagination(data, page, this.total == null ? null : Math.ceil(this.total / limit));
   }
 

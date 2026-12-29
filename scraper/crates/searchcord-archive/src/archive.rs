@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     fmt,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -54,6 +58,8 @@ pub struct SearchOptions {
     pub author_id: Option<String>,
     pub date_from: Option<String>,
     pub date_to: Option<String>,
+    pub stable: bool,
+    pub max_id: Option<i64>,
     pub before: Option<i64>,
     pub offset: Option<i64>,
     pub limit: usize,
@@ -69,6 +75,8 @@ impl Default for SearchOptions {
             author_id: None,
             date_from: None,
             date_to: None,
+            stable: false,
+            max_id: None,
             before: None,
             offset: None,
             limit: 40,
@@ -203,6 +211,7 @@ pub struct Archive {
     pub path: PathBuf,
     pub immutable: bool,
     timeout: Duration,
+    cancelled: Arc<AtomicBool>,
     pub scan_window: usize,
 }
 pub struct ReadSession {
@@ -227,9 +236,17 @@ impl Archive {
         Self {
             path: path.as_ref().to_path_buf(),
             immutable,
+            cancelled: Arc::default(),
             timeout: Duration::from_secs(4),
             scan_window: 16384,
         }
+    }
+    pub fn with_cancellation(mut self, cancelled: Arc<AtomicBool>) -> Self {
+        self.cancelled = cancelled;
+        self
+    }
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
     }
     pub fn with_query_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
@@ -275,7 +292,11 @@ impl Archive {
         db.busy_timeout(Duration::from_secs(1))?;
         db.execute_batch("PRAGMA query_only=ON; BEGIN;")?;
         let deadline = Instant::now() + self.timeout;
-        db.progress_handler(1000, Some(move || Instant::now() > deadline));
+        let cancelled = self.cancelled.clone();
+        db.progress_handler(
+            1000,
+            Some(move || cancelled.load(Ordering::Relaxed) || Instant::now() > deadline),
+        );
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != codec::VERSION
             && !crate::READABLE_COLLECTION_SCHEMA_VERSIONS.contains(&version)
@@ -306,7 +327,12 @@ impl Archive {
     pub fn raw_search(&self, query: &Query) -> Result<Page, ArchiveError> {
         let query = checked_query(query)?;
         match self.execute_search(&query) {
-            Err(error) if error.status == 408 && !query.scan && query.offset.is_none() => {
+            Err(error)
+                if error.status == 408
+                    && !self.cancelled()
+                    && !query.scan
+                    && query.offset.is_none() =>
+            {
                 let mut scan = query;
                 scan.scan = true;
                 self.execute_search(&scan)
@@ -355,7 +381,12 @@ impl Archive {
             author_id: options.author_id.clone(),
             lower,
             upper,
-            before: options.before,
+            // Both cursor and ID ceiling are independent of date validation.
+            before: options
+                .before
+                .into_iter()
+                .chain(options.max_id.and_then(|id| id.checked_add(1)))
+                .min(),
             offset: options.offset,
             limit: options.limit,
             scan: options.scan,

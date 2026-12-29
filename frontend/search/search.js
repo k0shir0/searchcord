@@ -66,40 +66,12 @@ function parameters() {
   }
   return params;
 }
-function putText(parent, text, regex) {
-  // Text nodes keep archived HTML inert. Highlight only the literal search phrase.
-  if (!regex) { parent.textContent = text; return; }
-  let last = 0;
-  let match;
-  while ((match = regex.exec(text))) {
-    if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
-    const mark = document.createElement('mark');
-    mark.textContent = match[0]; parent.append(mark);
-    last = match.index + match[0].length;
-  }
-  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
-}
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
 }
-function messageAvatar(authorId, avatarUrl) {
-  let hash = 0;
-  for (const char of String(authorId)) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  const avatar = element('div', `message-avatar avatar-${'abcdef'[hash % 6]}`);
-  avatar.setAttribute('aria-hidden', 'true');
-  const fallback = () => { avatar.innerHTML = '<span class="shape-one"></span><span class="shape-two"></span><span class="shape-three"></span><span class="shape-four"></span>'; };
-  fallback();
-  if (avatarUrl) {
-    const img = new Image(); img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
-    img.onload = () => avatar.replaceChildren(img);
-    img.onerror = fallback; avatar.appendChild(img); img.src = avatarUrl;
-  }
-  return avatar;
-}
-
 function render(messages, query) {
   const fragment = document.createDocumentFragment();
   const highlight = query ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi') : null;
@@ -162,6 +134,7 @@ async function run(params, {push=true, cursor=null, offset=null, targetPage=1, s
   try {
     const data = await searchPages.load(url, request.signal);
     if (version !== generation) return;
+    searchPages.pin(data, params, url);
     if (offset != null && current?.has('scan')) cursors = [cursors[0]];
     if (data.scan) { params.set('scan','true'); url.set('scan','true'); }
     current = new URLSearchParams(params);
@@ -181,13 +154,15 @@ async function run(params, {push=true, cursor=null, offset=null, targetPage=1, s
       next.set('before', nextCursor);
       searchPages.prefetch(next);
     }
-    if (push) {
+    if (push || data.max_id != null) {
       const address = new URLSearchParams(url);
       address.delete('limit');
       address.set('search','1');
       address.set('page', page);
       if (cursors[0]) address.set('scope_before', cursors[0]);
-      history.pushState({cursors, page}, '', `?${address}`);
+      const general = [...filters, ...dateFields].map(input => input.value);
+      if (push) history.pushState({cursors, page, general}, '', `?${address}`);
+      else history.replaceState({cursors, page, general}, '', `?${address}`);
     }
     if (scroll) {
       $('#resultsTitle').focus({preventScroll: true});
@@ -367,17 +342,21 @@ function restore() {
   cursors = history.state?.cursors || [scope];
   if (offset == null && cursor) cursors[targetPage - 1] = cursor;
   for (const key of ['before', 'offset', 'page', 'scope_before']) url.delete(key);
+  if (url.has('profile')) {
+    [...filters, ...dateFields].forEach((input, i) => { input.value = history.state?.general?.[i] || ''; });
+    error(); tray(false);
+    openProfile(url.get('profile'), {push:false, params:url, cursor, offset, targetPage, scroll:false});
+    return;
+  }
   searchInput.value = url.get('q') || '';
   filters.forEach(input => {input.value = url.get(input.dataset.param) || '';});
   dateFields.forEach(input => {input.value = url.get(input.name) || '';});
   error(); tray(false);
-  if(url.has('profile')) {
-    openProfile(url.get('profile'),{push:false,params:url,cursor,offset,targetPage,scroll:false});return;
-  }
   closeProfile(false);
   if (!url.has('search') && !url.has('q')) {
     request?.abort(); generation++;
     searchPages.reset();
+    $('#messages').replaceChildren();
     $('#results').hidden = true;
     $('#resultBody').setAttribute('aria-busy','false');
     return;
@@ -406,7 +385,14 @@ async function openProfile(uid,{push=true,params=null,cursor=null,offset=null,ta
 function closeProfile(reset=true) {
   activeProfile=null;profileView.close();$('#profileSection').hidden=true;$('#profileSearchToggle').hidden=true;$('#profileMessageForm').hidden=true;
   document.body.classList.remove('has-profile');
-  if(reset){profileRequest++;request?.abort();generation++;searchPages.reset();searchInput.value='';$('#results').hidden=true;history.pushState(null,'',location.pathname);searchInput.focus();}
+  if (reset) {
+    profileRequest++; request?.abort(); generation++;
+    searchPages.reset(); current = null; cursors = [null];
+    searchInput.value = ''; $('#profileMessageQuery').value = '';
+    $('#messages').replaceChildren(); $('#results').hidden = true;
+    history.pushState(null, '', location.pathname);
+    searchInput.focus();
+  }
 }
 $('#closeProfile').addEventListener('click',()=>closeProfile());
 $('#profileSearchToggle').addEventListener('click',()=>{

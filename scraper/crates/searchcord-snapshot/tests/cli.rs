@@ -52,10 +52,11 @@ fn native_cli_preserves_flags_paths_reports_and_refusals() {
     let dest = root.path().join("new output/snapshot.db");
     let report = root.path().join("report.json");
     let output = Command::new(env!("CARGO_BIN_EXE_searchcord-snapshot"))
-        .arg(&input)
-        .arg(&dest)
+        .current_dir(root.path())
+        .arg("source archive.db")
+        .arg("new output/snapshot.db")
         .args(["--block-rows", "16", "--with-media", "--report"])
-        .arg(&report)
+        .arg("report.json")
         .output()
         .unwrap();
     assert!(

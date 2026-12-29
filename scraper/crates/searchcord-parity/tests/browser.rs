@@ -276,6 +276,18 @@ fn unchanged_viewer_search_pagination_profiles_filters_and_privacy_work_in_brows
         "30"
     );
     browser.click("#closeProfile");
+    assert_eq!(
+        browser.js("return document.querySelector('#author').value"),
+        "30"
+    );
+    browser.navigate(&format!(
+        "{}/?profile=30&author_id=30&guild_id=10",
+        h.origin()
+    ));
+    browser.wait("return document.querySelector('#profileHost .profile-card') && document.querySelectorAll('#messages .result-row').length === 50");
+    browser.click("#closeProfile");
+    assert_eq!(browser.js("return [document.querySelector('#author').value,document.querySelector('#guild').value,document.querySelectorAll('#profileHost *, #messages *').length,searchPages.visible,profileView.data]"),json!(["","",0,null,null]));
+    assert_eq!(browser.js("const p=document.createElement('p'), re=/x/gi; const text='x'.repeat(1000); putText(p,text,re); const q=document.createElement('p'); putText(q,'x '.repeat(200),re); return [p.childElementCount,p.textContent===text,q.childElementCount,q.textContent==='x '.repeat(200)]"),json!([1,true,64,true]));
     browser.js("document.querySelector('#searchInput').value='rare'; document.querySelector('#searchForm').requestSubmit(); return true;");
     browser.wait("return document.querySelectorAll('#messages .result-row').length===1 && document.querySelector('#messages').textContent.includes('<script>')");
     assert_eq!(browser.js("return window.parityXss === undefined"), true);
@@ -792,4 +804,43 @@ fn native_collector_account_queue_recovery_invites_monitor_cleanup_and_export_wo
         upstream.abort();
         server.abort();
     });
+}
+
+#[test]
+fn live_viewer_keeps_the_first_ceiling_across_jumps_and_reloads() {
+    let mut native = Harness::viewer_with_backend(searchcord_parity::Backend::Rust).unwrap();
+    native.init();
+    native
+        .database()
+        .execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<250)
+        INSERT INTO messages(id,channel_id,guild_id,author_id,content)
+        SELECT 1450000000000000000+x,20,10,30,'common' FROM n;",
+        )
+        .unwrap();
+    native.start_viewer("synthetic.db", false, None);
+    let browser = Browser::new();
+    browser.navigate(&format!("{}/", native.origin()));
+    browser.js("document.querySelector('#searchInput').value='common'; document.querySelector('#searchForm').requestSubmit(); return true;");
+    browser.wait("return document.querySelector('#pageNumber').textContent==='Page 1 of 5'");
+    let writer = native.database();
+    writer
+        .execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(251) UNION ALL SELECT x+1 FROM n WHERE x<310)
+        INSERT INTO messages(id,channel_id,guild_id,author_id,content)
+        SELECT 1450000000000000000+x,20,10,30,'common' FROM n;",
+        )
+        .unwrap();
+    browser.click("button[aria-label='Page 3']");
+    let third = "return document.querySelector('#pageNumber').textContent==='Page 3 of 5' && document.querySelector('#messages .result-row')?.dataset.id==='1450000000000000150'";
+    browser.wait(third);
+    let link = browser.js("return location.href");
+    assert!(
+        link.as_str()
+            .unwrap()
+            .contains("max_id=1450000000000000250")
+    );
+    browser.navigate(link.as_str().unwrap());
+    browser.wait(third);
+    browser.assert_no_script_errors();
 }

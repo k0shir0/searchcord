@@ -168,6 +168,8 @@ fn api(archive: &Archive, path: &str, query: &str) -> Response {
         "/api/summary" => Box::new(|| archive.summary()),
         "/api/search" | "/api/search/count" => {
             let options = SearchOptions {
+                stable: v.boolean("stable"),
+                max_id: v.number("max_id", None, 0, i64::MAX),
                 q: v.text("q", 200),
                 guild_id: v.string("guild_id"),
                 channel_id: v.string("channel_id"),
@@ -225,17 +227,68 @@ fn api(archive: &Archive, path: &str, query: &str) -> Response {
         Err(e) => error(e),
     }
 }
+/// Hold the permit in the blocking worker even when the HTTP future goes away.
+pub async fn archive_read<T: Send + 'static>(
+    archive: Archive,
+    read: impl FnOnce(Archive) -> T + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    struct Cancel(Arc<AtomicBool>);
+    impl Drop for Cancel {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let permit = READS
+        .acquire()
+        .await
+        .expect("read semaphore is never closed");
+    let guard = Cancel(Arc::default());
+    let archive = archive.with_cancellation(guard.0.clone());
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        read(archive)
+    })
+    .await
+}
+
+fn accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
+    let mut wildcard = false;
+    for item in headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+    {
+        let mut parts = item.split(';');
+        let coding = parts.next().unwrap_or_default().trim();
+        let allowed = parts.all(|p| {
+            p.split_once('=').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("q")
+                    && v.trim().parse::<f32>().is_ok_and(|q| q > 0.0 && q <= 1.0)
+            })
+        });
+        if coding.eq_ignore_ascii_case("gzip") {
+            return allowed;
+        }
+        if coding == "*" {
+            wildcard = allowed;
+        }
+    }
+    wildcard
+}
+
 async fn dispatch(State(archive): State<Archive>, mut req: Request) -> Response {
     let path = percent_encoding::percent_decode_str(req.uri().path())
         .decode_utf8_lossy()
         .into_owned();
     let method = req.method().clone();
     let query = req.uri().query().unwrap_or("").to_owned();
-    let gzip = req
-        .headers()
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|s| s.contains("gzip"));
+    let gzip = accepts_gzip(req.headers()) && !req.headers().contains_key(header::RANGE);
     let mut response = if method != axum::http::Method::GET && method != axum::http::Method::HEAD {
         json_response(405, json!({"detail":"Method Not Allowed"}))
     } else if method == axum::http::Method::HEAD
@@ -277,7 +330,7 @@ async fn dispatch(State(archive): State<Archive>, mut req: Request) -> Response 
                               _: axum::http::Version,
                               _: &axum::http::HeaderMap,
                               _: &axum::http::Extensions| {
-                            !inline && size >= 1024
+                            gzip && !inline && size >= 1024
                         },
                     )
                     .layer(tower_http::services::ServeFile::new(&file.path));
@@ -313,7 +366,7 @@ async fn dispatch(State(archive): State<Archive>, mut req: Request) -> Response 
         }
     } else if path.starts_with("/api/") {
         let p = path.clone();
-        match tokio::task::spawn_blocking(move || api(&archive, &p, &query)).await {
+        match archive_read(archive, move |archive| api(&archive, &p, &query)).await {
             Ok(r) => r,
             Err(_) => json_response(500, json!({"detail":"Internal Server Error"})),
         }
