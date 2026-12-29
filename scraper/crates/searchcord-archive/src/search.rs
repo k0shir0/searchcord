@@ -645,12 +645,14 @@ pub fn standard_search(db: &Connection, query: &Query) -> rusqlite::Result<Page>
         } else {
             None
         };
-        // Probe only the newest bounded slice. An incomplete page proves
+        // Probe twice the requested prefix in ID order. An incomplete page proves
         // nothing about older rows, so fall back to the full indexed query.
         let recent = if matched.is_some() && index.is_none() && offset <= 500 {
-            let mut params = bound_params.clone();
-            params.extend(parameters.clone());
+            let mut params = parameters.clone();
+            params.extend(bound_params.clone());
             params.extend([
+                SqlValue::Integer((offset + take as i64) * 2 - 1),
+                SqlValue::Integer(i64::MIN),
                 SqlValue::Text(literal.clone()),
                 SqlValue::Integer(take as i64),
                 SqlValue::Integer(offset),
@@ -658,10 +660,10 @@ pub fn standard_search(db: &Connection, query: &Query) -> rusqlite::Result<Page>
             ids(
                 db,
                 &format!(
-                    "SELECT id FROM (
-                SELECT id,content,channel_id,guild_id,author_id FROM messages
-                WHERE {bound_condition} ORDER BY id DESC LIMIT 1024
-            ) WHERE {condition} AND content LIKE ? ESCAPE '!' ORDER BY id DESC LIMIT ? OFFSET ?"
+                    "SELECT id FROM messages WHERE {condition}
+                     AND id >= COALESCE((SELECT id FROM messages WHERE {bound_condition}
+                         ORDER BY id DESC LIMIT 1 OFFSET ?), ?)
+                     AND content LIKE ? ESCAPE '!' ORDER BY id DESC LIMIT ? OFFSET ?"
                 ),
                 &params,
             )?
