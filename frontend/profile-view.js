@@ -12,7 +12,13 @@ window.SearchcordProfile = class {
     if(!r.ok) throw new Error(typeof data.detail==='string'?data.detail:'Profile could not be loaded.');
     return data;
   }
-  close() { this.version++;this.serverVersion++;this.controller?.abort();this.serverController?.abort();clearTimeout(this.timer);this.host.hidden=true; }
+  close() {
+    this.version++; this.serverVersion++;
+    this.controller?.abort(); this.serverController?.abort(); clearTimeout(this.timer);
+    this.host.hidden = true; this.host.replaceChildren();
+    this.controller = this.serverController = this.data = this.uid = null;
+    this.serverInput = this.serverList = this.serverStatus = this.more = null;
+  }
   async open(uid) {
     const version=++this.version; this.serverVersion++;this.serverController?.abort();clearTimeout(this.timer);
     this.controller?.abort();this.controller=new AbortController();this.uid=uid;

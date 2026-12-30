@@ -142,6 +142,23 @@ fn native_http_gzip_ranges_conditional_assets_and_media_preserve_bytes() {
         .no_proxy()
         .build()
         .unwrap();
+    let script = format!("{}/search.js", native.origin());
+    let identity = client
+        .get(&script)
+        .header("accept-encoding", "*;q=1, gzip;q=0")
+        .send()
+        .unwrap();
+    assert!(!identity.headers().contains_key("content-encoding"));
+    let bytes = identity.bytes().unwrap();
+    let partial = client
+        .get(&script)
+        .header("range", "bytes=0-2047")
+        .header("accept-encoding", "gzip")
+        .send()
+        .unwrap();
+    assert_eq!(partial.status().as_u16(), 206);
+    assert!(!partial.headers().contains_key("content-encoding"));
+    assert_eq!(partial.bytes().unwrap(), &bytes[..2048]);
     for h in [&mut python, &mut native] {
         let root = format!("{}/", h.origin());
         let response = client.get(&root).send().unwrap();

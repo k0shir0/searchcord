@@ -251,6 +251,21 @@ fn build_inner(
                 &format!("INSERT INTO {table} SELECT * FROM source.{table}"),
                 [],
             )?;
+        } else if table == "stats_counts" {
+            db.execute_batch("CREATE TABLE stats_counts(kind TEXT NOT NULL,key TEXT NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(kind,key)) WITHOUT ROWID;
+                INSERT INTO stats_counts SELECT 'total','',COUNT(*) FROM source.messages;")?;
+            for (kind, expr) in [
+                ("guild", "guild_id"),
+                ("channel", "channel_id"),
+                ("author", "author_id"),
+                ("day", "date(((id >> 22)+1420070400000)/1000.0,'unixepoch')"),
+                (
+                    "hour",
+                    "strftime('%H',((id >> 22)+1420070400000)/1000.0,'unixepoch')",
+                ),
+            ] {
+                db.execute(&format!("INSERT INTO stats_counts SELECT ?,COALESCE(CAST({expr} AS TEXT),''),COUNT(*) FROM source.messages GROUP BY 2"),[kind])?;
+            }
         } else if table == "profile_details" {
             db.execute_batch("CREATE TABLE profile_details(user_id TEXT PRIMARY KEY,payload TEXT NOT NULL,fetched_at TEXT NOT NULL)")?;
         } else if table != "author_names" {

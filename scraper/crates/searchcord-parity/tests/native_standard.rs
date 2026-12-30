@@ -276,3 +276,59 @@ fn native_missing_unsupported_and_deadline_failures_are_controlled() {
     let error=session.database().query_row("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT SUM(x) FROM n",[],|r|r.get::<_,i64>(0)).unwrap_err();
     assert_eq!(searchcord_archive::ArchiveError::from(error).status, 408);
 }
+
+#[test]
+fn stable_search_keeps_jumps_counts_and_cursors_aligned_after_new_arrivals() {
+    let h = performance::fixture(1600);
+    let archive = Archive::new(h.archive(), false);
+    let mut options = SearchOptions {
+        stable: true,
+        limit: 50,
+        q: "% _ !".into(),
+        date_from: Some("2025-12-15".into()),
+        ..Default::default()
+    };
+    let first = archive.search(&options).unwrap();
+    let max = performance::BASE + 1599 * performance::STEP;
+    assert_eq!(first["max_id"], max.to_string());
+    let writer = h.database();
+    writer.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<60)
+        INSERT INTO messages(id,channel_id,guild_id,author_id,content) SELECT ?+x,20,1,100,'% _ !' FROM n",[max]).unwrap();
+    assert_eq!(archive.search_count(&options).unwrap(), 1660);
+    options.max_id = Some(max);
+    assert_eq!(archive.search_count(&options).unwrap(), 1600);
+    options.before = Some(first["next_cursor"].as_str().unwrap().parse().unwrap());
+    let cursor = archive.search_records(&options).unwrap();
+    options.before = None;
+    options.offset = Some(50);
+    let jumped = archive.search_records(&options).unwrap();
+    assert_eq!(jumped.records, cursor.records);
+    assert_eq!(
+        jumped.records[0].id,
+        (max - 50 * performance::STEP).to_string()
+    );
+    options.offset = Some(1);
+    options.q = "rare needle".into();
+    assert_eq!(
+        archive.search_records(&options).unwrap().records[0].id,
+        performance::BASE.to_string()
+    );
+}
+
+#[test]
+fn cancellation_interrupts_a_broad_count() {
+    let h = performance::fixture(1600);
+    let archive = Archive::new(h.archive(), false).with_cancellation(std::sync::Arc::new(
+        std::sync::atomic::AtomicBool::new(true),
+    ));
+    assert_eq!(
+        archive
+            .search_count(&SearchOptions {
+                q: "common".into(),
+                ..Default::default()
+            })
+            .unwrap_err()
+            .status,
+        408
+    );
+}

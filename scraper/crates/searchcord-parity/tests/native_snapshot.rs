@@ -100,3 +100,49 @@ fn native_export_reads_live_wal_and_preserves_unknown_profiles_and_attachments()
     );
     assert_eq!(h.command(json!({"op":"archive_read","archive":"native-wal.db","method":"search","args":{"q":"WAL updated"}}))["messages"].as_array().unwrap().len(),1);
 }
+
+#[test]
+fn legacy_stats_rebuild_and_large_guild_scope_preserve_filtered_results() {
+    let h = performance::fixture(600);
+    h.database()
+        .execute_batch("DROP TABLE stats_counts; PRAGMA user_version=9;")
+        .unwrap();
+    let source = Archive::new(h.archive(), false);
+    let dest = h.root().join("archive/legacy.db");
+    build_database(&h.archive(), &dest, 16).unwrap();
+    // Include more source references than SQLite allows bound variables.
+    rusqlite::Connection::open(&dest)
+        .unwrap()
+        .execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1000) UNION ALL SELECT x+1 FROM n WHERE x<34000)
+         INSERT INTO message_sources(channel_id,guild_id) SELECT x,'1' FROM n;",
+        )
+        .unwrap();
+    for archive in [source, Archive::new(&dest, false)] {
+        assert_eq!(
+            archive.summary().unwrap(),
+            json!({"messages":600,"servers":4})
+        );
+        assert_eq!(archive.profile("100").unwrap()["message_count"], 10);
+        let mut options = SearchOptions {
+            stable: true,
+            guild_id: Some("1".into()),
+            ..Default::default()
+        };
+        assert_eq!(archive.search_count(&options).unwrap(), 150);
+        assert_eq!(
+            archive.search(&options).unwrap()["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            40
+        );
+        options.channel_id = Some("20".into());
+        options.author_id = Some("100".into());
+        options.date_from = Some("2025-12-15".into());
+        options.date_to = options.date_from.clone();
+        options.q = "% _ !".into();
+        assert_eq!(archive.search_count(&options).unwrap(), 10);
+        assert_eq!(archive.search_records(&options).unwrap().records.len(), 10);
+    }
+}

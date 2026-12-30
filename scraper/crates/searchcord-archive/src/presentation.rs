@@ -164,6 +164,13 @@ impl Archive {
     pub fn summary(&self) -> Result<Value, ArchiveError> {
         let session = self.connect()?;
         let db = session.database();
+        if !exists(db, "stats_counts")? {
+            return Ok(db.query_row(
+                "SELECT COUNT(*), COUNT(DISTINCT NULLIF(guild_id,'')) FROM messages",
+                [],
+                |r| Ok(json!({"messages":r.get::<_,i64>(0)?, "servers":r.get::<_,i64>(1)?})),
+            )?);
+        }
         let total: i64 = db
             .query_row(
                 "SELECT count FROM stats_counts WHERE kind='total' AND key=''",
@@ -252,11 +259,15 @@ impl Archive {
             1024,
         );
         let mut statuses = serde_json::Map::new();
-        for (kind, url) in [("avatar", &avatar), ("banner", &banner)] {
-            if let Some(url) = url {
-                statuses.insert(kind.into(), media::status(&self.path, url, false));
-            }
-        }
+        let mut resolve = |kind: &str, url: Option<String>| {
+            url.map(|url| {
+                let (local, status) = media::resolve(&self.path, &url);
+                statuses.insert(kind.into(), status);
+                local.unwrap_or(url)
+            })
+        };
+        let avatar = resolve("avatar", avatar);
+        let banner = resolve("banner", banner);
         let presence = &payload["presence"];
         let online = presence["status"]
             .as_str()
@@ -265,12 +276,13 @@ impl Archive {
             .as_array()
             .and_then(|a| a.iter().find(|a| a["type"] == 4 && a["state"].is_string()))
             .and_then(|a| a["state"].as_str());
+        let count_sql = if exists(db, "stats_counts")? {
+            "SELECT count FROM stats_counts WHERE kind='author' AND key=?"
+        } else {
+            "SELECT COUNT(*) FROM messages WHERE author_id=?"
+        };
         let count: i64 = db
-            .query_row(
-                "SELECT count FROM stats_counts WHERE kind='author' AND key=?",
-                [uid],
-                |r| r.get(0),
-            )
+            .query_row(count_sql, [uid], |r| r.get(0))
             .optional()?
             .unwrap_or(0);
         let created = DateTime::<Utc>::from_timestamp_millis(
@@ -288,7 +300,7 @@ impl Archive {
         Ok(
             json!({"id":uid,"username":fallback(&[&observed_name["username"],&user["username"],&basic["username"],&author]),
             "display_name":fallback(&[&observed_name["display_name"],&user["global_name"],&basic["global_name"],&author]),
-            "avatar_url":avatar.as_deref().map(|s|media::local_url(&self.path,s)),"banner_url":banner.as_deref().map(|s|media::local_url(&self.path,s)),"media":statuses,
+            "avatar_url":avatar,"banner_url":banner,"media":statuses,
             "bio":fallback(&[&details["bio"],&user["bio"],&json!("")]),"online_status":online,"custom_status":custom,
             "pronouns":fallback(&[&details["pronouns"],&json!("")]),"accent_color":fallback(&[&details["accent_color"],&user["accent_color"],&basic["accent_color"]]),
             "badges":fallback(&[&payload["badges"],&json!([])]),"connections":fallback(&[&payload["connected_accounts"],&json!([])]),
@@ -349,13 +361,10 @@ impl Archive {
         if kind == "author" && q.chars().count() < 2 && !unicode_digits(q) {
             return Ok(json!([]));
         }
-        if kind == "author" && q.is_empty() {
-            return Ok(json!([]));
-        }
         let session = self.connect()?;
         let db = session.database();
-        let pattern = format!("{}%", search::like_literal(q));
         let values: Vec<Value> = if kind == "author" {
+            let pattern = format!("{}%", search::like_literal(q));
             let sql = if exists(db, "author_names")? {
                 "SELECT a.id,a.name,COALESCE(n.username,p.username) AS username FROM authors a
                  LEFT JOIN author_names n ON n.user_id=a.id LEFT JOIN profiles p ON p.user_id=a.id
@@ -394,14 +403,18 @@ impl Archive {
                 "channels"
             };
             let scoped = kind == "channel" && guild_id.is_some_and(|g| !g.is_empty());
+            let label = search_label(q);
+            let mut params = Vec::new();
+            let predicate = if label.is_empty() {
+                "1"
+            } else {
+                params.extend([format!("{}%", search::like_literal(&label)), q.to_owned()]);
+                "(search_label(name) LIKE ? ESCAPE '!' OR id=?)"
+            };
             let sql = format!(
-                "SELECT id,name FROM {table} WHERE (search_label(name) LIKE ? ESCAPE '!' OR id=?) {} ORDER BY name COLLATE NOCASE,id LIMIT 20",
+                "SELECT id,name FROM {table} WHERE {predicate} {} ORDER BY name COLLATE NOCASE,id LIMIT 20",
                 if scoped { "AND guild_id=?" } else { "" }
             );
-            let mut params = vec![
-                format!("{}%", search::like_literal(&search_label(q))),
-                q.to_owned(),
-            ];
             if scoped {
                 params.push(guild_id.unwrap_or_default().to_owned());
             }
@@ -414,7 +427,12 @@ impl Archive {
     pub fn search(&self, options: &SearchOptions) -> Result<Value, ArchiveError> {
         let started = Instant::now();
         let result = match self.search_once(options) {
-            Err(error) if error.status == 408 && !options.scan && options.offset.is_none() => {
+            Err(error)
+                if error.status == 408
+                    && !self.cancelled()
+                    && !options.scan
+                    && options.offset.is_none() =>
+            {
                 let mut scan = options.clone();
                 scan.scan = true;
                 self.search_once(&scan)
@@ -428,6 +446,24 @@ impl Archive {
         })
     }
     fn search_once(&self, options: &SearchOptions) -> Result<Value, ArchiveError> {
+        // A conservative refresh hint for edits and historical inserts. A WAL
+        // checkpoint or an unrelated write can also change the file stamps.
+        let generation = options.stable.then(|| {
+            let stamp = |path: &std::path::Path| {
+                std::fs::metadata(path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos())
+            };
+            let mut wal = self.path.as_os_str().to_owned();
+            wal.push("-wal");
+            format!(
+                "{}-{}",
+                stamp(&self.path),
+                stamp(std::path::Path::new(&wal))
+            )
+        });
         let (session, page) = self.search_session(options)?;
         let db = session.database();
         let payload_table = if session.decoder.is_some() {
@@ -448,6 +484,13 @@ impl Archive {
                     ))
                 })
                 .transpose()?
+        };
+        let mut assets = HashMap::new();
+        let mut resolve = |url: &str| {
+            assets
+                .entry(url.to_owned())
+                .or_insert_with(|| media::resolve(&self.path, url))
+                .clone()
         };
         let mut avatars = HashMap::new();
         let mut messages = Vec::with_capacity(page.records.len());
@@ -485,15 +528,13 @@ impl Archive {
                     .into_iter()
                     .enumerate()
                     .filter(|(_, url)| valid_asset_url(url))
-                    .map(
-                        |(i, url)| if let Some(local) = media::resolve(&self.path, url).0 {
-                            local
-                        } else if options.refresh_images {
-                            format!("/api/images/{id}/{i}")
-                        } else {
-                            url.to_owned()
-                        }
-                    )
+                    .map(|(i, url)| if let Some(local) = resolve(url).0 {
+                        local
+                    } else if options.refresh_images {
+                        format!("/api/images/{id}/{i}")
+                    } else {
+                        url.to_owned()
+                    })
                     .collect::<Vec<_>>()
             );
             let raw: Option<String> = if let Some(statement) = &mut load_payload {
@@ -520,7 +561,7 @@ impl Archive {
             message["attachment_files"] =
                 json!(files.as_array().into_iter().flatten().filter_map(|attachment| {
                 let url = attachment["url"].as_str().filter(|url| valid_asset_url(url))?;
-                let (local, status) = media::resolve(&self.path, url);
+                let (local, status) = resolve(url);
                 Some(json!({
                     "filename": fallback(&[&attachment["filename"], &json!("attachment")]),
                     "url": local.as_deref().unwrap_or(url),
@@ -529,9 +570,25 @@ impl Archive {
             }).collect::<Vec<_>>());
             messages.push(message);
         }
-        Ok(
-            json!({"messages":messages,"has_more":page.has_more,"next_cursor":page.next_cursor,"scan":page.scan,"partial":page.partial,
-            "elapsed_ms":0.0}),
-        )
+        let mut result = json!({"messages":messages,"has_more":page.has_more,"next_cursor":page.next_cursor,"scan":page.scan,"partial":page.partial,"elapsed_ms":0.0});
+        if let Some(generation) = generation {
+            // Use the same read transaction as the page, including empty results.
+            let ceiling = if let Some(id) = options.max_id {
+                id
+            } else if session.decoder.is_some() {
+                db.query_row(
+                    "SELECT record_id(rowid) FROM message_index ORDER BY rowid DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0)
+            } else {
+                db.query_row("SELECT COALESCE(MAX(id),0) FROM messages", [], |r| r.get(0))?
+            };
+            result["max_id"] = json!(ceiling.to_string());
+            result["generation"] = json!(generation);
+        }
+        Ok(result)
     }
 }

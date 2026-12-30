@@ -7,7 +7,7 @@ use crate::{
     discovery::{Discovery, HttpError, http_error},
     dm_cleanup::DmCleanup,
     invites::{Invites, parse_invites},
-    media_collection::{MediaCollector, clear_media},
+    media_collection::MediaCollector,
     monitor::Monitors,
     pacing::{Clock, Control, Options},
     profiles::{ProfileError, Profiles},
@@ -274,7 +274,6 @@ impl<C: Clock> App<C> {
                     for table in ["messages","message_history","author_names","guild_author_names","name_values","stats_counts","scrape_cursors","channel_authors","guild_members","profile_details","profiles","authors","channels","guilds"] {tx.execute(&format!("DELETE FROM {table}"),[])?;}
                     tx.execute("DELETE FROM collection_jobs WHERE kind IN ('scrape','monitor')",[])?;tx.commit()?;Ok(Value::Null)
                 }).await.map_err(|_|http_error(503,"Could not clear the archive; retry when storage is available"))?;
-                let path=app.path.clone();blocking(move||clear_media(&path)).await.map_err(|_|http_error(503,"Archive rows cleared, but cached media could not be removed; retry clear to finish"))?;
                 Ok(json!({"ok":true}))
             }
         }).await?
@@ -967,7 +966,7 @@ async fn api<C: Clock>(
                     } else if tokens {
                         "Confirm removal of all saved tokens"
                     } else {
-                        "Confirm removal of all archived messages, profiles, revisions and cached media"
+                        "Confirm removal of all archived messages, profiles and revisions. Cached media is kept."
                     },
                 ));
             }
@@ -975,6 +974,8 @@ async fn api<C: Clock>(
         }
         "/api/search" | "/api/search/count" => {
             let options = SearchOptions {
+                stable: v.boolean("stable"),
+                max_id: v.number("max_id", None, 0, i64::MAX),
                 q: v.text("q", 200),
                 guild_id: v.string("guild_id"),
                 channel_id: v.string("channel_id"),
@@ -987,12 +988,13 @@ async fn api<C: Clock>(
                 let before = v.number("before", None, 1, i64::MAX);
                 valid(&v)?;
                 let path = app.path.clone();
-                let result = blocking(move || {
-                    let options = SearchOptions { before, ..options };
-                    let total = Archive::new(path, false).search_count(&options)?;
-                    Ok(json!({"total": total}))
-                })
-                .await?;
+                let options = SearchOptions { before, ..options };
+                let total =
+                    searchcord_viewer::archive_read(Archive::new(path, false), move |archive| {
+                        archive.search_count(&options)
+                    })
+                    .await??;
+                let result = json!({"total":total});
                 return Ok(json_response(200, result));
             }
             let page = v.number("page", Some(1), 1, i64::MAX).unwrap_or(1);
@@ -1000,8 +1002,15 @@ async fn api<C: Clock>(
             let cursor = v.boolean("cursor");
             let scan = v.boolean("scan");
             let before = v.number("before", None, 1, i64::MAX);
-            let offset = v.number("offset", None, 0, i64::MAX);
+            let mut offset = v.number("offset", None, 0, i64::MAX);
             valid(&v)?;
+            if options.stable && !cursor && offset.is_none() && page > 1 {
+                offset = Some(
+                    (page - 1)
+                        .checked_mul(limit)
+                        .ok_or_else(|| http_error(422, "Search page offset is too large"))?,
+                );
+            }
             let options = SearchOptions {
                 limit: limit as usize,
                 before,
@@ -1011,19 +1020,20 @@ async fn api<C: Clock>(
                 ..options
             };
             let path = app.path.clone();
-            blocking(move || {
-                if cursor || offset.is_some() {
-                    let mut result = Archive::new(path, false).search(&options)?;
-                    result["total"] = Value::Null;
-                    result["pages"] = Value::Null;
-                    result["page"] = json!(page);
-                    result["limit"] = json!(limit);
-                    Ok(result)
-                } else {
-                    analytics::counted_search(path, &options, page)
-                }
-            })
-            .await?
+            if cursor || offset.is_some() || options.stable {
+                let mut result =
+                    searchcord_viewer::archive_read(Archive::new(path, false), move |archive| {
+                        archive.search(&options)
+                    })
+                    .await??;
+                result["total"] = Value::Null;
+                result["pages"] = Value::Null;
+                result["page"] = json!(page);
+                result["limit"] = json!(limit);
+                result
+            } else {
+                blocking(move || analytics::counted_search(path, &options, page)).await?
+            }
         }
         "/api/stats" => {
             let days = v.number("days", Some(90), 0, 3650).unwrap_or(90);

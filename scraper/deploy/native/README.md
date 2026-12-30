@@ -82,9 +82,16 @@ See the [user guide](../../../README.md#users-guide) for media download options.
 
 Use the same host and port for the collector UI and API.
 
-Direct launches resolve relative archive paths beside the executable. The
+The collector and viewer resolve relative archive paths beside the executable.
+The snapshot CLI resolves relative input, output and report paths from the
+current working directory. Its destination filesystem must support hard links. The
 packaged Windows launchers resolve them beside the launchers and default to
 `data/searchcord.db`.
+
+Clearing an archive keeps the adjacent `media` folder. Sibling archives,
+including compact copies, share it. To remove cached media separately, close
+Searchcord, back up the folder and check every sibling archive first. Removing
+the folder removes local media for all of them. Remote links may expire.
 
 The viewer can read standard v9–11 and compact v12 collections, plus read-only
 v101 snapshots. For compatibility with collectors that predate v12, use

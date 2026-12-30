@@ -1007,20 +1007,25 @@ pub fn counted_search(
         conditions.push("id < ?");
         values.push(SqlValue::Integer(upper));
     }
+    if let Some(max_id) = options.max_id {
+        conditions.push("id <= ?");
+        values.push(SqlValue::Integer(max_id));
+    }
     let where_clause = if conditions.is_empty() {
         String::new()
     } else {
         format!("WHERE {}", conditions.join(" AND "))
     };
-    let cached = if options.q.is_empty() && lower.is_none() && upper.is_none() {
-        match active.as_slice() {
-            [] => Some(("total", "")),
-            [only] => Some(*only),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let cached =
+        if options.q.is_empty() && lower.is_none() && upper.is_none() && options.max_id.is_none() {
+            match active.as_slice() {
+                [] => Some(("total", "")),
+                [only] => Some(*only),
+                _ => None,
+            }
+        } else {
+            None
+        };
     let offset = (page - 1)
         .checked_mul(options.limit as i64)
         .ok_or("Search page overflow")?;
