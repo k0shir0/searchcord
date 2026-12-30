@@ -18,6 +18,10 @@ on:
       release_notes:
         description: 'Publish from main with these release notes. Leave blank to run checks only.'
         type: string
+      append_macos_102:
+        description: 'Append only the verified v1.0.2 macOS package. Leave release notes blank.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -99,19 +103,55 @@ jobs:
           retention-days: 14
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_notes != ''
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      ((inputs.append_macos_102 && inputs.release_notes == '') ||
+       (!inputs.append_macos_102 && inputs.release_notes != ''))
     needs: parity
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency: publish-searchcord-release
     steps:
+      - name: Append the verified macOS package to v1.0.2
+        if: inputs.append_macos_102
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == k0shir0/searchcord ]]
+          api="repos/$GITHUB_REPOSITORY"
+          package=searchcord-macOS-ARM64.tar.gz
+          digest=6a6812420eb007baf20cb056c82c18da512c3677edca4b47e45548244cd8c58a
+          # Only the integration test changed between the tag and this successful build.
+          gh api "$api/actions/runs/52702903103" | jq -e '
+            .path == ".github/workflows/rust-parity.yml" and .event == "workflow_dispatch" and
+            .head_branch == "main" and .head_sha == "18d0e9c4a51c5e2c279bbfc3c5d8996542dc05ef" and
+            .conclusion == "success" and .run_attempt == 1'
+          gh api "$api/actions/artifacts/18219904400" | jq -e '
+            .workflow_run.id == 52702903103 and .name == "searchcord-macOS-ARM64" and .expired == false'
+          gh api "$api/actions/artifacts/18219904400/zip" > build.zip
+          echo "fa4a16bcb0afe2f3e75073bc151890f622f48e574a1763d6583ffd2623cf5c89  build.zip" | sha256sum -c -
+          unzip -p build.zip "$package" > "$package"
+          echo "$digest  $package" | sha256sum -c -
+
+          [[ $(gh api "$api/git/ref/tags/v1.0.2" --jq .object.sha) == 568885e062a7cd1da4e436f34f012c9cf1a23287 ]]
+          gh api "$api/releases/latest" | jq -e '
+            .id == 503533294 and .tag_name == "v1.0.2" and (.assets | length) == 2 and
+            any(.assets[]; .name == "searchcord-Windows-X64.zip" and .digest == "sha256:d4b50de970654f224fb362c747758aaaa6971b2de039e3a41583cdb4c7aa9762") and
+            any(.assets[]; .name == "searchcord-Linux-X64.tar.gz" and .digest == "sha256:fa5f0c4428be5af163aac6bbd5885273b1a757066a013d5c74ce34196abf3e90")'
+          gh release upload v1.0.2 "$package" --repo "$GITHUB_REPOSITORY"
+          gh api "$api/releases/503533294" | jq -e --arg name "$package" --arg hash "sha256:$digest" '
+            any(.assets[]; .name == $name and .state == "uploaded" and .size == 9449883 and .digest == $hash)'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.append_macos_102 }}
         with:
           pattern: searchcord-*
           path: packages
           merge-multiple: true
       - name: Publish the verified packages
+        if: ${{ !inputs.append_macos_102 }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
