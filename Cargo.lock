@@ -1326,7 +1326,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "searchcord-archive"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "chrono",
  "flate2",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "searchcord-collector"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "axum",
  "chrono",
@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "searchcord-parity"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "axum",
  "flate2",
@@ -1390,7 +1390,7 @@ dependencies = [
 
 [[package]]
 name = "searchcord-snapshot"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "ctrlc",
  "flate2",
@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "searchcord-viewer"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "axum",
  "chrono",
