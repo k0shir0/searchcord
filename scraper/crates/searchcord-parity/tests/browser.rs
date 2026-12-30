@@ -170,6 +170,23 @@ impl Browser {
             .unwrap();
         self.command(&format!("/element/{id}/value"), json!({"text":text}));
     }
+    fn select_stats_server(&self, navigation: &str, initial: &str) {
+        // macOS can open a native popup on ArrowDown. Use the select's keyboard
+        // type-ahead there, then Tab out to reset its prefix between selections.
+        self.js(r#"
+            const select = document.querySelector('#statsServer');
+            delete select.dataset.keyboardChange;
+            select.addEventListener('change', event => {
+                if (event.isTrusted) select.dataset.keyboardChange = select.value;
+            }, {once: true});
+        "#);
+        if cfg!(target_os = "macos") {
+            self.keys("#statsServer", &format!("{initial}\u{e004}"));
+        } else {
+            self.keys("#statsServer", navigation);
+        }
+        self.wait("const s=document.querySelector('#statsServer'); return s.dataset.keyboardChange === s.value");
+    }
     fn assert_no_script_errors(&self) {
         let logs = self.command("/se/log", json!({"type":"browser"}));
         let errors: Vec<_> = logs
@@ -379,9 +396,9 @@ fn server_stats_and_full_archive_search_work_in_the_native_browser() {
     browser.wait("return document.querySelector('#sTotal').textContent==='56' && document.querySelectorAll('#serverLeaderboard button').length===2");
     browser.keys("#statsServerQuery", "Empty");
     browser.wait("return document.querySelector('#statsServerStatus').textContent==='1 matching server loaded' && document.querySelector('#statsServer option[value=\"12\"]').text==='Empty · 12'");
-    browser.keys("#statsServer", "\u{e015}");
+    browser.select_stats_server("\u{e015}", "e");
     browser.wait("return location.search.includes('stats_guild_id=12') && document.querySelector('#statsServer').value==='12' && document.querySelector('#sTotal').textContent==='0' && document.querySelector('#statsRangeLabel').textContent==='No messages indexed yet'");
-    browser.keys("#statsServer", "\u{e011}");
+    browser.select_stats_server("\u{e011}", "a");
     browser.wait("return document.querySelector('#sTotal').textContent==='56' && document.querySelectorAll('#serverLeaderboard button').length===2");
     browser.keys("#statsServerQuery", "Workshop");
     browser.wait("return document.querySelector('#statsServerStatus').textContent==='2 matching servers loaded'");
@@ -391,7 +408,7 @@ fn server_stats_and_full_archive_search_work_in_the_native_browser() {
         ),
         json!(["All servers", "Workshop · 10", "Workshop · 11"])
     );
-    browser.keys("#statsServer", "\u{e015}");
+    browser.select_stats_server("\u{e015}", "w");
     browser.wait("return new URL(location.href).searchParams.get('stats_guild_id')==='10' && document.querySelector('#sTotal').textContent==='53'");
     browser.wait("return document.querySelector('#leaderboard').textContent.includes('Bob') && document.querySelector('#chartByChannelData').textContent.includes('#thread')");
     browser.js("const range=document.querySelector('#statsRange'); range.value='30'; range.dispatchEvent(new Event('change'));");
@@ -441,7 +458,7 @@ fn server_stats_and_full_archive_search_work_in_the_native_browser() {
 
     browser.navigate(&format!("{origin}/?stats_guild_id=999#stats"));
     browser.wait("return document.querySelector('#statsStatus').textContent.includes('no longer in the archive') && document.querySelector('#statsContent').hidden");
-    browser.keys("#statsServer", "\u{e011}");
+    browser.select_stats_server("\u{e011}", "a");
     browser.wait("return document.querySelector('#statsServer').value==='' && document.querySelector('#serverLeaderboard button') && !document.querySelector('#statsContent').hidden");
     browser.click("#serverLeaderboard button");
     browser.wait("return document.querySelector('#statsServer').value==='10' && !document.querySelector('#statsContent').hidden");
@@ -461,7 +478,7 @@ fn server_stats_and_full_archive_search_work_in_the_native_browser() {
     "#);
     browser.click("#refreshStats");
     browser.wait("return window.delayedStats.length===2");
-    browser.keys("#statsServer", "\u{e015}");
+    browser.select_stats_server("\u{e015}", "w");
     browser.wait("return document.querySelector('#statsServer').value==='11' && document.querySelector('#sTotal').textContent==='2' && document.querySelector('#leaderboard').textContent.includes('Carol')");
     browser.command("/execute/async", json!({"script":"const [done] = arguments; window.delayedStats.forEach(resolve => resolve()); requestAnimationFrame(() => requestAnimationFrame(() => done()));","args":[]}));
     assert_eq!(browser.js("return document.querySelector('#sTotal').textContent==='2' && !document.querySelector('#leaderboard').textContent.includes('Bob')"), true);
