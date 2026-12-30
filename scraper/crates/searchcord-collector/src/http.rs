@@ -966,7 +966,7 @@ async fn api<C: Clock>(
                     } else if tokens {
                         "Confirm removal of all saved tokens"
                     } else {
-                        "Confirm removal of all archived messages, profiles, revisions and cached media"
+                        "Confirm removal of all archived messages, profiles and revisions. Cached media is kept."
                     },
                 ));
             }
@@ -1002,8 +1002,15 @@ async fn api<C: Clock>(
             let cursor = v.boolean("cursor");
             let scan = v.boolean("scan");
             let before = v.number("before", None, 1, i64::MAX);
-            let offset = v.number("offset", None, 0, i64::MAX);
+            let mut offset = v.number("offset", None, 0, i64::MAX);
             valid(&v)?;
+            if options.stable && !cursor && offset.is_none() && page > 1 {
+                offset = Some(
+                    (page - 1)
+                        .checked_mul(limit)
+                        .ok_or_else(|| http_error(422, "Search page offset is too large"))?,
+                );
+            }
             let options = SearchOptions {
                 limit: limit as usize,
                 before,

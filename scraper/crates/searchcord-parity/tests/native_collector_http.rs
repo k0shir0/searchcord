@@ -431,6 +431,69 @@ fn counted_search_validates_and_normalizes_all_discord_filters() {
 }
 
 #[test]
+fn archive_ceiling_applies_to_counted_and_stable_numbered_searches() {
+    runtime().block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.db");
+        {
+            let mut store = Store::open(&path).unwrap();
+            store
+                .save_page(
+                    &[
+                        message(1450000000000000001, "30", "hello"),
+                        message(1450000000000000002, "30", "hello"),
+                        message(1450000000000000003, "30", "hello"),
+                    ],
+                    &PageContext {
+                        channel_id: "20",
+                        channel_name: "chat",
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let (app, fixture, server) = application(path, vec![]).await;
+        let http = router(app.clone());
+        let count = request(
+            &http,
+            "GET",
+            "/api/search/count?max_id=1450000000000000002",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(count["status"], 200);
+        assert_eq!(count["body"]["total"], 2);
+        for mode in ["", "&stable=true"] {
+            let response = request(
+                &http,
+                "GET",
+                &format!("/api/search?page=2&limit=1&max_id=1450000000000000002{mode}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(response["status"], 200);
+            let body = &response["body"];
+            assert_eq!(body["page"], 2);
+            assert_eq!(body["messages"][0]["id"], "1450000000000000001");
+            if mode.is_empty() {
+                assert_eq!(body["total"], count["body"]["total"]);
+                assert_eq!(body["pages"], 2);
+            } else {
+                assert_eq!(body["max_id"], "1450000000000000002");
+            }
+        }
+        let empty = request(&http, "GET", "/api/search?max_id=0", Value::Null).await;
+        assert_eq!(empty["status"], 200);
+        assert_eq!(empty["body"]["total"], 0);
+        assert_eq!(empty["body"]["messages"], json!([]));
+        assert!(fixture.requests.lock().unwrap().is_empty());
+        app.shutdown().await.unwrap();
+        app.writer.shutdown().await.unwrap();
+        server.abort();
+    });
+}
+
+#[test]
 fn scoped_statistics_keep_guilds_threads_and_utc_buckets_separate() {
     runtime().block_on(async {
         use searchcord_archive::snowflake_day;
@@ -669,12 +732,18 @@ fn admin_confirmations_clear_preserves_tokens_and_token_clear_reopens_collection
             .await
             .unwrap();
         let http = router(app.clone());
-        for path in ["/api/messages", "/api/settings/tokens"] {
-            assert_eq!(
-                request(&http, "DELETE", path, Value::Null).await["status"],
-                400
-            );
-        }
+        let confirmation = request(&http, "DELETE", "/api/messages", Value::Null).await;
+        assert_eq!(confirmation["status"], 400);
+        assert!(
+            confirmation["body"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("Cached media is kept.")
+        );
+        assert_eq!(
+            request(&http, "DELETE", "/api/settings/tokens", Value::Null).await["status"],
+            400
+        );
         assert_eq!(
             request(&http, "DELETE", "/api/messages?confirm=true", Value::Null).await["body"],
             json!({"ok":true})
